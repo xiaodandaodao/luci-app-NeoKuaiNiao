@@ -381,12 +381,24 @@ return view.extend({
 		o.rmempty = false;
 
 	o = s.option(form.Value, 'interval', _('轮询间隔（秒）'),
-		_('两轮处理（查带宽 → 心跳保活）之间的等待时间。服务端把提速/心跳视为同类「点击」请求、最小间隔约 120 秒：提完速的当轮会自动跳过心跳，点击窗口内也只保活不点击；失败（掉速/瞬时错误）按 300 秒重试。建议 300~900。'));
-		o.datatype = 'range(120,3600)';
-		o.placeholder = '300';
-		o.rmempty = false;
+		_('两轮处理（查带宽 → 心跳保活）之间的等待时间。服务端把提速/心跳视为同类「点击」请求、最小间隔约 120 秒：提完速的当轮会自动跳过心跳，点击窗口内也只保活不点击；掉速（513/824）按 130 秒快速重提，2204 瞬时错误按下面的间隔重试，其他失败按 300 秒重试。建议 300~900。'));
+	o.datatype = 'range(120,3600)';
+	o.placeholder = '300';
+	o.rmempty = false;
 
-		o = s.option(form.Value, 'iface', _('出口接口（可选）'),
+	o = s.option(form.Value, 'fail_retry', _('2204 重试间隔（秒）'),
+		_('遇到「启用提速失败#」(errno=2204) 时等待多久再重提，默认 130 秒（服务端点击窗口下限）；1.2.2 及以前固定 300 秒，连续失败时会拖到半小时。填 0 可回到旧的 300 秒行为；低于 130 会自动抬到 130，避免撞 711 限流。'));
+	o.datatype = 'range(0,3600)';
+	o.placeholder = '130';
+	o.rmempty = true;
+
+	o = s.option(form.Value, 'heal_after', _('连续 2204 清理阈值'),
+		_('连续几次 2204 后主动清理提速通道并用 loginKey 静默续期 sessionID，默认 2；填 0 关闭。仅当本轮明确收到过掉速（513/824）、确认通道已被服务端关闭时才下发 recover，避免误关正在提速的通道。'));
+	o.datatype = 'range(0,20)';
+	o.placeholder = '2';
+	o.rmempty = true;
+
+	o = s.option(form.Value, 'iface', _('出口接口（可选）'),
 			_('多 WAN / 旁路由场景填写 WAN 接口名（如 pppoe-wan），确保请求从宽带出口发出；只有 curl 可用时才生效。'));
 		o.placeholder = 'pppoe-wan';
 		o.rmempty = true;

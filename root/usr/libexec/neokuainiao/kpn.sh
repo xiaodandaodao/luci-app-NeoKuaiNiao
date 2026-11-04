@@ -75,7 +75,9 @@ LAST_UP=0
 # 「掉速(513)→重提→2204 风暴」死循环。故：
 #   CLICK_GAP_SEC   任意两次点击类请求的最小间隔（120 + 余量）；
 #   RECONFIRM_SEC   距上次成功提速超过该时长，兜底强制重新确认一次；
-#   RETRY_SEC       一轮失败（掉速/瞬时错误/网络问题）后的重试间隔；
+#   RETRY_SEC       一轮失败（网络问题等）后的重试间隔；513 掉速走 CLICK_GAP_SEC
+#                   快速重提（退出码 3），2204 瞬时错误走更短的 fail_retry
+#                   （退出码 4，1.2.3 起，默认 = CLICK_GAP_SEC，此前固定 300 秒）；
 #   BOOST_OK=1      本会话已确认在提速状态，跳过重复下发；跨进程从 status.json
 #                   继承（仅上一轮 state=running 时才继承，见 _inherit_state）。
 CLICK_GAP_SEC=130
@@ -114,6 +116,25 @@ _cfg_def(){ local v; v=$(_cfg "$1"); [ -n "$v" ] && echo "$v" || echo "$2"; }
 
 _interval() { local v; v=$(_cfg_def interval 300); echo "$v"; }
 _enabled()  { [ "$(_cfg_def enabled 0)" = "1" ]; }
+
+# errno=2204「启用提速失败#」的专用重试间隔（1.2.3）。实测 2204 也会点亮服务端
+# 120 秒点击窗口，所以下限只能是 CLICK_GAP_SEC，短于它只会被 711 拒。
+# 填 0 = 回到 1.2.2 的行为（统一用 RETRY_SEC=300）；非数字一律回落默认，
+# 避免 uci 手滑把守护进程变成高频请求循环。
+_fail_retry() {
+  local v; v=$(_cfg_def fail_retry 130)
+  case "$v" in ''|*[!0-9]*) v=130 ;; esac
+  [ "$v" = "0" ] && { echo "$RETRY_SEC"; return 0; }
+  [ "$v" -lt "$CLICK_GAP_SEC" ] && v="$CLICK_GAP_SEC"
+  echo "$v"
+}
+
+# 连续几次 2204 后做一次「通道清理 + sessionID 续期」；0 = 关闭（旧行为）。
+_heal_after() {
+  local v; v=$(_cfg_def heal_after 2)
+  case "$v" in ''|*[!0-9]*) v=2 ;; esac
+  echo "$v"
+}
 
 # ------------------------------- 凭证 ----------------------------------------
 _load_cred() {
@@ -365,6 +386,33 @@ _renew_session() {
   ERRNO="$e"; MSG="续期失败 errorCode=${e}"
   _warn "sessionID 续期失败 errorCode=${e}（loginKey 可能已失效，需在电脑上重新导入）"
   return 1
+}
+
+# 连续 2204 时的主动干预（1.2.3）：静默换 sessionID，必要时清理已关闭的通道。
+# 两个刻意的设计选择：
+#   1) recover 本身也是一次「点击」，会点亮 120 秒窗口。调用后必须等
+#      >= CLICK_GAP_SEC 才能重新下发 upgrade —— 由 daemon 的 fail_retry 退避
+#      保证，**不要在这里 sleep 20 秒**：参考实现 swjsq.py 的 20 秒是常规轮换
+#      （每 ~3 小时主动 recover 再 upgrade）的节奏，不适用于错误恢复路径；
+#   2) 2204 是服务端瞬时错误，通道未必已关（3 小时兜底重新点击时也可能撞上）。
+#      只有本轮链条里明确收到过 513/824（closed=1）才下发 recover，否则会
+#      误关一条正在正常提速的通道。
+# 这里不动 LAST_UP：真正的窗口由服务端按时间算，daemon 已经睡够了；写成本轮
+# 时刻反而可能在 130 秒边界上让下一轮误判「窗口内」而多等一个 interval。
+_heal_on_2204() {
+  local closed="$1" n="$2"
+  _load_cred
+  if [ "$closed" = "1" ] && [ -n "$KP_SESSION" ] && [ -n "$KP_PORTAL_IP" ] && [ -n "$KP_PORTAL_API_PORT" ]; then
+    _do_recover
+    _log "连续 ${n} 次 2204：通道已被服务端关闭，recover 清理完毕"
+  else
+    _log "连续 ${n} 次 2204：通道状态未确认关闭，跳过 recover（避免误关提速）"
+  fi
+  _renew_session || _warn "连续 2204 时 sessionID 续期失败（继续按原节奏重试）"
+  BOOST_OK=0
+  # _renew_session 失败时会写 ERRNO=续期错误码，别让它污染状态文件里的提速 errno
+  ERRNO="2204"
+  _state_write "up_fail" "连续 ${n} 次 2204，已清理并续期"
 }
 
 # ------------------------- 账号密码 + 图形验证码登录 --------------------------
@@ -830,6 +878,15 @@ do_run_once() {
             _state_write "running" "限流中，稍后自动恢复"
             return 2
             ;;
+          2204)
+            # 「启用提速失败#」是服务端瞬时错误，实测同样点亮 120 秒点击窗口。
+            # 用专用退出码 4 让 daemon 走短退避 + 连续失败时的主动清理，
+            # 不再和「网络故障」一起干等 300 秒（实测最长 32 分钟无提速）。
+            BOOST_OK=0
+            _warn "提速失败：errno=2204 ${MSG}（快速重试）"
+            _state_write "up_fail" "errno=2204"
+            return 4
+            ;;
           513|824)
             # 提速通道已关：和心跳检出掉速一样，等过点击窗口立即重提。
             # 刚点过 upgrade，窗口内再点必被 711，故 130 秒后重试。
@@ -902,6 +959,11 @@ do_run_once() {
       715|717|718)
         _renew_session >/dev/null 2>&1
         ;;
+      2204)
+        # 心跳偶发瞬时错误：与 upgrade 的 2204 同口径，走短退避快速重提
+        _state_write "keepalive_fail" "errno=2204"
+        return 4
+        ;;
     esac
     _state_write "keepalive_fail" "errno=${ERRNO}"
     return 1
@@ -912,8 +974,10 @@ do_run_once() {
 
 do_daemon() {
   _log "守护启动 pid=$$"
-  local interval failures limited drops
-  failures=0; limited=0; drops=0
+  local interval failures limited drops e2204 closed n heal_after fail_retry
+  failures=0; limited=0; drops=0; e2204=0; closed=0
+  # e2204  连续 2204 次数（成功或出现其他 errno 即清零）
+  # closed 本轮链条里是否明确收到过 513/824，决定 heal 时能否安全下发 recover
   while :; do
     if ! _enabled; then
       _state_write "disabled" "已关闭"
@@ -925,12 +989,13 @@ do_daemon() {
     case "$?" in
       0)
         # 正常（含 711 心跳限流——服务端会自行重提）
-        failures=0; limited=0; drops=0
+        failures=0; limited=0; drops=0; e2204=0; closed=0
         sleep "$interval"
         ;;
       2)
         # errno=711 点击限流：等过服务端点击窗口尽快重试（对齐参考实现的
         # “睡 60 秒原状态重试”）；连续多次仍被限流则退回普通重试节奏
+        e2204=0
         limited=$((limited+1))
         if [ "$limited" -ge 3 ]; then
           _log "连续 ${limited} 次被限流，退回 ${RETRY_SEC} 秒重试"
@@ -945,6 +1010,9 @@ do_daemon() {
         # 掉速（513/824）：通道被服务端关掉，等过点击窗口立即重新提速，
         # 不干等 RETRY_SEC；连续多次掉速重提仍未成功则退回普通节奏，
         # 避免服务端持续拒绝时高频点击
+        e2204=0
+        # 通道已被服务端关闭，后续连续 2204 的 heal 可以安全下发 recover
+        closed=1
         drops=$((drops+1))
         if [ "$drops" -ge 3 ]; then
           _log "连续 ${drops} 次掉速重提未成功，退回 ${RETRY_SEC} 秒重试"
@@ -955,9 +1023,26 @@ do_daemon() {
           sleep "$CLICK_GAP_SEC"
         fi
         ;;
+      4)
+        # errno=2204 瞬时错误（1.2.3）：短退避 + 连续失败时主动清理。
+        # fail_retry 已由 _fail_retry 钳制到 >= CLICK_GAP_SEC，故这里的 sleep
+        # 同时覆盖了 heal 里 recover 点亮的点击窗口，重提不会撞 711。
+        e2204=$((e2204+1))
+        n="$e2204"
+        heal_after=$(_heal_after)
+        fail_retry=$(_fail_retry)
+        if [ "$heal_after" -gt 0 ] && [ "$n" -ge "$heal_after" ]; then
+          _heal_on_2204 "$closed" "$n"
+          e2204=0
+          closed=0
+        fi
+        _log "本轮 2204 瞬时错误（连续 ${n} 次），${fail_retry} 秒后重试"
+        sleep "$fail_retry"
+        ;;
       *)
-        # 失败（掉速 513 / 瞬时错误 2204 / 网络问题）尽快重试，
-        # 不让掉速状态干等一个完整轮询间隔
+        # 其他失败（网络问题 / 会话异常等）尽快重试，不让掉速状态干等
+        # 一个完整轮询间隔；与 2204 分开计数，避免把退避误用到故障场景
+        e2204=0
         failures=$((failures+1))
         _log "本轮失败（连续 ${failures} 次），${RETRY_SEC} 秒后重试"
         sleep "$RETRY_SEC"
