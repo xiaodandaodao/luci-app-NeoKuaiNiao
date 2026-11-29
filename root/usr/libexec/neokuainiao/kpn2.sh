@@ -20,15 +20,37 @@
 #   token 仅下发/关闭时需要，check_status 可按源 IP 反查，故 token 过期不立即掉速。
 #
 # 凭证
-#   /etc/neokuainiao/cred.env 增加：
-#     KP_TOKEN='<access_token>'     # 从官方页面登录态导出，2 小时有效
-#     KP_USERID='<user_id>'         # 与旧协议 userid 相同
+#   /etc/neokuainiao/cred.env：
+#     KP_TOKEN='<access_token>'          # JWT，2 小时有效
+#     KP_REFRESH_TOKEN='<refresh_token>' # 可空：该客户端不发放（见下）
+#     KP_USERID='<user_id>'              # 与旧协议 userid 相同
 #   token 不落盘到项目文件、不进配置备份（cred.env 权限 600）。
 #
+# token 生命周期（2026-11-29 实测）
+#   access_token 是 JWT（iss=xluser-ssl.xunlei.com, aud=<client_id>），exp - iat = 7200s。
+#   ● 官方网页端是「公开客户端」：localStorage 里只有 access_token/expires_at，
+#     没有 refresh_token（任意键名都没有），所以 refresh 路线走不通。
+#   ● 真正的续期手段是 OAuth2 授权码「自轮换」，两步：
+#       1) POST {AUTH_BASE}/v1/user/authorize   （Authorization: Bearer <当前 token>）
+#          body {client_id, response_type:"code", redirect_uri, state,
+#                scope:"profile user sso", code_challenge, code_challenge_method:"S256"}
+#          → {"code":"...", "expires_in":120}
+#       2) POST {AUTH_BASE}/v1/auth/token
+#          body {client_id, grant_type:"authorization_code", code,
+#                code_verifier, redirect_uri}
+#          → 新 access_token（exp 重新 +7200s）
+#     只要在过期前执行一轮，就能一直滚下去，不需要 refresh_token、不需要人工导出。
+#     实测：19:22 用 18:40 那张 token 换出 19:22→21:22 的新 token。
+#   ● /v1/auth/signin/token（sessionid → token）被服务端要求 client_secret，
+#     公开客户端没有 secret，该路不通；设备码授权页 /__/auth/device/ 已 404。
+#   ● 新协议没有 keepalive/心跳接口，提速保持靠「有效 token + 定期 open」，
+#     官方 FAQ 措辞也是「自动定时重连」。
+#
 # 子命令（与 kpn.sh 完全一致，LuCI / init.d 零改动）
-#   status | up | down | renew | run-once | daemon | state
-#   import-token <json>   从浏览器导出的凭证 JSON 中提取 token/user_id 写入
+#   status | up | down | renew | run-once | daemon | state | refresh
+#   import-token <json>   从浏览器导出的凭证 JSON 中提取 token/user_id（refresh 可空）
 #   token-set <token>     直接设置 access_token
+#   rotate                手动执行一次自轮换（refresh_token 缺失时的续期手段）
 # =============================================================================
 
 set -u
@@ -42,13 +64,24 @@ LOG_TAG=neokuainiao
 
 # 新协议常量
 API_BASE="https://speedup.xunlei.com"
+# OAuth2（i.xunlei.com）—— 与官方提速页 SPA 同一 client_id，用于 refresh_token 续期
+AUTH_BASE="https://xluser-ssl.xunlei.com"
+CLIENT_ID="${KP_CLIENT_ID:-ZN3CT_2NLl6a5Q7n}"
 DEVICE_ID="${KP_DEVICE_ID:-0011223344556677}"
 UA="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120 Safari/537.36"
 ORIGIN="https://vip.xunlei.com"
 REFERER="https://vip.xunlei.com/pages/2023/broadband-speed/m/"
+# 自轮换（授权码）用：与官方提速页同一 client_id / redirect_uri / scope
+AUTH_ORIGIN="https://i.xunlei.com"
+REDIRECT_URI="${KP_REDIRECT_URI:-https://vip.xunlei.com/pages/2023/broadband-speed/m/}"
+AUTH_SCOPE="profile user sso"
+# 提前多久续期（秒）。token 寿命 7200s，提前 1 小时轮换＝每小时一次，
+# 失败也有足够余量重试（退避 15 分钟，最多还有 3 次机会）。
+RENEW_BEFORE="${KPN_RENEW_BEFORE:-3600}"
 
 KP_USERID="${KP_USERID:-}"
 KP_TOKEN="${KP_TOKEN:-}"
+KP_REFRESH_TOKEN="${KP_REFRESH_TOKEN:-}"
 
 # 运行态
 CUR_DOWN=0; MAX_DOWN=0; UP_CUR=0; UP_SUPPORTED=0
@@ -81,15 +114,18 @@ _load_cred() {
   [ -f "$CRED" ] && . "$CRED" >/dev/null 2>&1
   KP_USERID="${KP_USERID:-${USERID:-}}"
   KP_TOKEN="${KP_TOKEN:-${OAUTH_TOKEN:-${TOKEN:-}}}"
+  KP_REFRESH_TOKEN="${KP_REFRESH_TOKEN:-}"
 }
 _save_cred_fields() {
   # 仅重写凭证文件里我们管理的字段，保留旧协议字段供回退
   mkdir -p "$CRED_DIR"; umask 077
   local tmp="$CRED.tmp.$$"
   if [ -f "$CRED" ]; then
-    grep -v -E '^(KP_TOKEN|KP_USERID|OAUTH_TOKEN|TOKEN|USERID)=' "$CRED" > "$tmp" 2>/dev/null || true
+    grep -v -E '^(KP_TOKEN|KP_REFRESH_TOKEN|KP_USERID|OAUTH_TOKEN|TOKEN|USERID)=' "$CRED" > "$tmp" 2>/dev/null || true
   fi
-  printf "KP_TOKEN='%s'\nKP_USERID='%s'\n" "$KP_TOKEN" "$KP_USERID" >> "$tmp"
+  printf "KP_TOKEN='%s'\n" "$KP_TOKEN" >> "$tmp"
+  [ -n "${KP_REFRESH_TOKEN:-}" ] && printf "KP_REFRESH_TOKEN='%s'\n" "$KP_REFRESH_TOKEN" >> "$tmp"
+  printf "KP_USERID='%s'\n" "$KP_USERID" >> "$tmp"
   mv "$tmp" "$CRED"; chmod 600 "$CRED" 2>/dev/null
 }
 
@@ -113,6 +149,197 @@ _jget() {
   printf '%s' "$v"
 }
 _vraw() { [ "${KPN_VERBOSE:-0}" = "1" ] && _log "raw: $1" >&2; }
+# 在 $(...) 捕获上下文里用的日志：必须走 stderr，否则会污染返回值
+_note() { echo "[neokuainiao-v2] $*" >&2; logger -t "$LOG_TAG" "$*" 2>/dev/null; }
+
+# --------------------------- token 生命周期 ---------------------------------
+# access_token 是 JWT：payload 里 exp - iat = 7200s。用 exp 判断剩余寿命，
+# 比本地记录导入时间可靠（手工 token-set / 时区变化都不会算错）。
+_jwt_exp() {
+  local p
+  p=$(printf '%s' "$1" | cut -d. -f2)
+  [ -n "$p" ] || return 1
+  # base64url → base64，补齐 padding（用 sed 而非 tr，避开 busybox tr 的选项歧义）
+  p=$(printf '%s' "$p" | sed 's/-/+/g; s/_/\//g')
+  case $(( ${#p} % 4 )) in
+    2) p="${p}==" ;;
+    3) p="${p}=" ;;
+  esac
+  printf '%s' "$p" | base64 -d 2>/dev/null | sed -n 's/.*"exp"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1
+}
+# 剩余秒数；无法解析输出空串
+_token_ttl() {
+  local exp now
+  exp=$(_jwt_exp "${1:-$KP_TOKEN}")
+  [ -n "$exp" ] || { printf ''; return 1; }
+  now=$(date +%s)
+  printf '%s' $(( exp - now ))
+}
+
+# refresh 失败退避：避免每轮都打服务端（风控风险）
+REFRESH_FAIL_FILE="$RUN_DIR/refresh_fail.ts"
+_refresh_allowed() {
+  [ "${KPN_REFRESH_FORCE:-0}" = "1" ] && return 0
+  [ -f "$REFRESH_FAIL_FILE" ] || return 0
+  local t; t=$(cat "$REFRESH_FAIL_FILE" 2>/dev/null)
+  case "$t" in ''|*[!0-9]*) return 0 ;; esac
+  [ $(( $(date +%s) - t )) -ge 1800 ] || return 1
+}
+_refresh_mark_fail() { mkdir -p "$RUN_DIR"; date +%s > "$REFRESH_FAIL_FILE" 2>/dev/null; }
+_refresh_clear_fail() { rm -f "$REFRESH_FAIL_FILE" 2>/dev/null; }
+
+# 自轮换失败退避：授权码有配额，失败后 15 分钟内不再重试
+ROTATE_FAIL_FILE="$RUN_DIR/rotate_fail.ts"
+_rotate_allowed() {
+  [ "${KPN_ROTATE_FORCE:-0}" = "1" ] && return 0
+  [ -f "$ROTATE_FAIL_FILE" ] || return 0
+  local t; t=$(cat "$ROTATE_FAIL_FILE" 2>/dev/null)
+  case "$t" in ''|*[!0-9]*) return 0 ;; esac
+  [ $(( $(date +%s) - t )) -ge 900 ] || return 1
+}
+_rotate_mark_fail() { mkdir -p "$RUN_DIR"; date +%s > "$ROTATE_FAIL_FILE" 2>/dev/null; }
+_rotate_clear_fail() { rm -f "$ROTATE_FAIL_FILE" 2>/dev/null; }
+
+# PKCE：回显 "verifier challenge method"。S256 优先；无 openssl 时用 sha256sum+xxd；
+# 两者都没有才降级 plain（服务端是否接受未验证，仅作兜底）。
+_pkce() {
+  local v="" c="" m=S256
+  if command -v openssl >/dev/null 2>&1; then
+    v=$(openssl rand -base64 32 2>/dev/null | tr -d '\n')
+  fi
+  [ -n "$v" ] || v=$(head -c 32 /dev/urandom 2>/dev/null | base64 | tr -d '\n')
+  v=$(printf '%s' "$v" | sed 's/+/-/g; s|/|_|g; s/=//g')
+  [ -n "$v" ] || return 1
+  if command -v openssl >/dev/null 2>&1; then
+    c=$(printf '%s' "$v" | openssl dgst -sha256 -binary 2>/dev/null | base64 | tr -d '\n')
+  elif command -v sha256sum >/dev/null 2>&1 && command -v xxd >/dev/null 2>&1; then
+    c=$(printf '%s' "$v" | sha256sum | cut -d' ' -f1 | xxd -r -p | base64 | tr -d '\n')
+  fi
+  c=$(printf '%s' "$c" | sed 's/+/-/g; s|/|_|g; s/=//g')
+  if [ -z "$c" ]; then c="$v"; m=plain; fi
+  printf '%s %s %s' "$v" "$c" "$m"
+}
+
+# 自轮换：当前 token（Bearer）→ 授权码 → 新 token。整个流程就是官方前端的做法。
+# 过期 token 换不出授权码，所以必须在 ttl 归零之前跑（守护进程每次 < need 就续）。
+_do_rotate() {
+  if [ -z "${KP_TOKEN:-}" ]; then
+    ERRNO="no_token"; MSG="缺少 access_token，无法自轮换（请重新导入登录态）"; return 1
+  fi
+  local ttl; ttl=$(_token_ttl)
+  case "$ttl" in
+    ''|*[!0-9-]*) ;;
+    *) [ "$ttl" -le 30 ] && {
+         ERRNO="token_expired"; MSG="access_token 已过期（剩余 ${ttl}s），无法自轮换，请重新导入登录态"
+         return 1; } ;;
+  esac
+  if ! _rotate_allowed; then
+    ERRNO="rotate_backoff"; MSG="自轮换失败退避中（15 分钟后再试）"; return 1
+  fi
+  local pv pc pm st body r code at rt ec desc
+  set -- $(_pkce 2>/dev/null)
+  pv="${1:-}"; pc="${2:-}"; pm="${3:-S256}"
+  [ -n "$pv" ] || { ERRNO="pkce"; MSG="无法生成 PKCE 校验串"; return 1; }
+  st="$(date +%s)$$"
+  body=$(printf '{"client_id":"%s","response_type":"code","redirect_uri":"%s","state":"%s","scope":"%s","code_challenge":"%s","code_challenge_method":"%s"}' \
+    "$CLIENT_ID" "$REDIRECT_URI" "$st" "$AUTH_SCOPE" "$pc" "$pm")
+  r=$(curl -s --max-time 20 -X POST -A "$UA" \
+    -H "Content-Type: application/json" -H "Platform: web" \
+    -H "Origin: $AUTH_ORIGIN" -H "Referer: $AUTH_ORIGIN/center/account/personal/oauth/" \
+    -H "Authorization: Bearer $KP_TOKEN" \
+    --data "$body" "$AUTH_BASE/v1/user/authorize" 2>/dev/null)
+  _vraw "$r"
+  code=$(_jget code "$r")
+  if [ -z "$code" ]; then
+    ec=$(_jget error_code "$r"); [ -z "$ec" ] && ec=$(_jget error "$r")
+    desc=$(_jget error_description "$r"); [ -z "$desc" ] && desc=$(_jget message "$r")
+    ERRNO="${ec:-authorize_fail}"; MSG="自轮换失败（换授权码）：${desc:-无响应}"
+    _rotate_mark_fail
+    _note "$MSG"
+    return 1
+  fi
+  body=$(printf '{"client_id":"%s","grant_type":"authorization_code","code":"%s","code_verifier":"%s","redirect_uri":"%s"}' \
+    "$CLIENT_ID" "$code" "$pv" "$REDIRECT_URI")
+  r=$(curl -s --max-time 20 -X POST -A "$UA" \
+    -H "Content-Type: application/json" -H "Platform: web" -H "Origin: $AUTH_ORIGIN" \
+    --data "$body" "$AUTH_BASE/v1/auth/token" 2>/dev/null)
+  _vraw "$r"
+  at=$(_jget access_token "$r")
+  if [ -z "$at" ]; then
+    ec=$(_jget error_code "$r"); [ -z "$ec" ] && ec=$(_jget error "$r")
+    desc=$(_jget error_description "$r"); [ -z "$desc" ] && desc=$(_jget message "$r")
+    ERRNO="${ec:-token_fail}"; MSG="自轮换失败（换 token）：${desc:-无响应}"
+    _rotate_mark_fail
+    _note "$MSG"
+    return 1
+  fi
+  KP_TOKEN="$at"
+  rt=$(_jget refresh_token "$r")
+  [ -n "$rt" ] && KP_REFRESH_TOKEN="$rt"
+  _rotate_clear_fail; _refresh_clear_fail
+  _save_cred_fields
+  ERRNO=""; MSG=""
+  _note "access_token 已自轮换，剩余 $(_token_ttl)s"
+  return 0
+}
+
+# 续期入口：有 refresh_token 先走 refresh（更省一次往返），否则自轮换
+_renew() {
+  if [ -n "${KP_REFRESH_TOKEN:-}" ] && _do_refresh; then return 0; fi
+  _do_rotate
+}
+
+# 静默续期：POST /v1/auth/token  grant_type=refresh_token（实测无需 client_secret）
+# 成功时更新 KP_TOKEN（及 rotation 后的 KP_REFRESH_TOKEN）并写回 cred.env。
+_do_refresh() {
+  if [ -z "${KP_REFRESH_TOKEN:-}" ]; then
+    ERRNO="no_refresh"; MSG="缺少 refresh_token，请重新导出登录态（import-token）"
+    return 1
+  fi
+  if ! _refresh_allowed; then
+    ERRNO="refresh_backoff"; MSG="续期失败退避中（30 分钟后再试）"
+    return 1
+  fi
+  local body r at rt
+  body=$(printf '{"client_id":"%s","grant_type":"refresh_token","refresh_token":"%s"}' \
+    "$CLIENT_ID" "$KP_REFRESH_TOKEN")
+  r=$(curl -s --max-time 20 -X POST -A "$UA" \
+    -H "Content-Type: application/json" -H "Platform: web" \
+    -H "Origin: $ORIGIN" -H "Referer: $REFERER" -H "x-device-id: $DEVICE_ID" \
+    --data "$body" "$AUTH_BASE/v1/auth/token" 2>/dev/null)
+  _vraw "$r"
+  at=$(_jget access_token "$r")
+  if [ -z "$at" ]; then
+    local ec desc
+    ec=$(_jget error_code "$r"); [ -z "$ec" ] && ec=$(_jget error "$r")
+    desc=$(_jget error_description "$r"); [ -z "$desc" ] && desc=$(_jget message "$r")
+    ERRNO="${ec:-refresh_fail}"; MSG="续期失败：${desc:-无响应}"
+    _refresh_mark_fail
+    _note "access_token 续期失败 errno=${ERRNO} ${MSG}"
+    return 1
+  fi
+  KP_TOKEN="$at"
+  rt=$(_jget refresh_token "$r")
+  # rotation：只有服务端明确返回新 refresh_token 才覆盖，避免把长期凭证写坏
+  [ -n "$rt" ] && KP_REFRESH_TOKEN="$rt"
+  _refresh_clear_fail
+  _save_cred_fields
+  ERRNO=""; MSG=""
+  _note "access_token 已静默续期，剩余 $(_token_ttl)s"
+  return 0
+}
+
+# 保证 access_token 剩余寿命 > need 秒；不足则续期一次
+_ensure_token() {
+  local need="${1:-600}" ttl
+  if [ -z "${KP_TOKEN:-}" ]; then _renew; return $?; fi
+  ttl=$(_token_ttl)
+  case "$ttl" in
+    ''|*[!0-9-]*) _renew; return $? ;;        # 解析不出 exp：当过期处理
+  esac
+  [ "$ttl" -gt "$need" ] && return 0
+  _renew
+}
 
 # 通用 API 调用：GET。token 为空时不带 Authorization（check_status 可按 IP 反查）
 _api_get() {
@@ -131,19 +358,32 @@ _api_get() {
   fi
 }
 # 通用 API 调用：POST JSON
+# ret=16（登录失效）时自动静默续期并重试一次——下发/关闭都依赖它。
+# 注意：本函数在 $(...) 中被调用，日志只能走 stderr（_note），否则污染返回值。
 _api_post() {
-  local ep="$1" body="$2" params="${3:-}" url
+  local ep="$1" body="$2" params="${3:-}" url r ret
   url="$API_BASE/$ep"
   [ -n "$params" ] && url="$url?$params"
-  # token 缺失直接失败（下发/关闭必须带 token）
-  [ -z "$KP_TOKEN" ] && { ERRNO="no_token"; MSG="缺少 access_token，请先导入登录凭证"; return 1; }
-  # shellcheck disable=SC2086
-  curl -s --max-time 20 -X POST -A "$UA" \
-    -H "Content-Type: application/json" -H "Platform: web" \
-    -H "Origin: $ORIGIN" -H "Referer: $REFERER" \
-    -H "x-device-id: $DEVICE_ID" -H "Channel: " \
-    -H "Authorization: Bearer $KP_TOKEN" \
-    --data "$body" "$url" 2>/dev/null
+  local tried=0
+  while :; do
+    # token 缺失直接失败（下发/关闭必须带 token）
+    [ -z "$KP_TOKEN" ] && { ERRNO="no_token"; MSG="缺少 access_token，请先导入登录凭证"; return 1; }
+    r=$(curl -s --max-time 20 -X POST -A "$UA" \
+      -H "Content-Type: application/json" -H "Platform: web" \
+      -H "Origin: $ORIGIN" -H "Referer: $REFERER" \
+      -H "x-device-id: $DEVICE_ID" -H "Channel: " \
+      -H "Authorization: Bearer $KP_TOKEN" \
+      --data "$body" "$url" 2>/dev/null)
+    ret=$(_jget ret "$r")
+    if [ "$ret" = "16" ] && [ "$tried" = "0" ]; then
+      tried=1
+      _note "$ep 返回 ret=16（登录失效），尝试续期后重试"
+      _renew && continue
+      _note "续期失败（${MSG}），放弃重试"
+    fi
+    printf '%s' "$r"
+    return 0
+  done
 }
 
 # ------------------------------- 状态文件 ------------------------------------
@@ -165,19 +405,26 @@ _inherit_state() {
   return 0
 }
 _state_write() {
-  local state="$1" msg="${2:-}"
+  local state="$1" msg="${2:-}" ttl
   _inherit_last_up
+  # 续期能力：refresh（有长期凭证）> rotate（自轮换滚下去）> none
+  if [ -n "${KP_REFRESH_TOKEN:-}" ]; then RENEW_MODE=refresh
+  elif [ -n "${KP_TOKEN:-}" ]; then RENEW_MODE=rotate
+  else RENEW_MODE=none; fi
   msg=$(printf '%s' "$msg" | tr -d '"\\' | tr '\n' ' ')
+  # token 剩余寿命（秒）；无法解析写 -1，供 LuCI 展示「还有多久过期」
+  ttl=$(_token_ttl 2>/dev/null)
+  case "$ttl" in ''|*[!0-9-]*) ttl=-1 ;; esac
   mkdir -p "$RUN_DIR"
   cat > "$ST_FILE.$$" <<EOF
-{"ts":$(date +%s),"state":"${state}","cur_down":${CUR_DOWN:-0},"max_down":${MAX_DOWN:-0},"up_cur":${UP_CUR:-0},"up_supported":${UP_SUPPORTED:-0},"errno":"${ERRNO}","msg":"${msg}","province":"${PROVINCE}","sp":"${SP}","dial":"","userid":"${KP_USERID:-}","has_session":"$([ -n "${KP_TOKEN:-}" ] && echo 1 || echo 0)","last_up":${LAST_UP:-0},"boost_ok":${BOOST_OK:-0}}
+{"ts":$(date +%s),"state":"${state}","renew":"${RENEW_MODE}","cur_down":${CUR_DOWN:-0},"max_down":${MAX_DOWN:-0},"up_cur":${UP_CUR:-0},"up_supported":${UP_SUPPORTED:-0},"errno":"${ERRNO}","msg":"${msg}","province":"${PROVINCE}","sp":"${SP}","dial":"","userid":"${KP_USERID:-}","has_session":"$([ -n "${KP_TOKEN:-}" ] && echo 1 || echo 0)","has_refresh":"$([ -n "${KP_REFRESH_TOKEN:-}" ] && echo 1 || echo 0)","token_ttl":${ttl},"last_up":${LAST_UP:-0},"boost_ok":${BOOST_OK:-0}}
 EOF
   mv "$ST_FILE.$$" "$ST_FILE" 2>/dev/null
   chmod 644 "$ST_FILE" 2>/dev/null
 }
 do_state() {
   _load_cred
-  [ -f "$ST_FILE" ] && cat "$ST_FILE" || echo '{"ts":0,"state":"unknown","cur_down":0,"max_down":0,"up_cur":0,"up_supported":0,"errno":"","msg":"","province":"","sp":"","dial":"","userid":"","has_session":0,"last_up":0,"boost_ok":0}'
+  [ -f "$ST_FILE" ] && cat "$ST_FILE" || echo '{"ts":0,"state":"unknown","cur_down":0,"max_down":0,"up_cur":0,"up_supported":0,"errno":"","msg":"","province":"","sp":"","dial":"","userid":"","has_session":0,"has_refresh":0,"token_ttl":-1,"last_up":0,"boost_ok":0}'
 }
 
 # --------------------------- 新协议业务 -------------------------------------
@@ -192,19 +439,30 @@ do_state() {
 #   speed_open 在 v2 下恒为 false、不可用于判断；v1 下准确但关闭时 ret=5。
 SPEED_OPEN=0; IS_SPEEDUP=0; START_TIME=""; END_TIME=""
 _query_status() {
-  local r
-  r=$(_api_get "v2/check_status" "user_id=${KP_USERID}")
-  _vraw "$r"
-  local ret; ret=$(_jget ret "$r")
+  local r ret tries=0
+  # 查询本身对 token 依赖较弱（可按源 IP 反查），但 token 过期后服务端会退化成
+  # ret=16，daemon 既判断不了状态也下发不了 open —— 所以查询前先保证 token 新鲜。
+  _ensure_token "$RENEW_BEFORE" || _warn "凭证续期失败：${MSG}（改用现有 token 尝试查询）"
+  while :; do
+    r=$(_api_get "v2/check_status" "user_id=${KP_USERID}")
+    _vraw "$r"
+    ret=$(_jget ret "$r")
+    if [ "$ret" = "16" ] && [ "$tries" = "0" ] && _renew; then
+      tries=1; continue
+    fi
+    break
+  done
   if [ "$ret" != "0" ]; then
     ERRNO="${ret}"; MSG="check_status 失败：$(_jget msg "$r")"
     _warn "$MSG"
     return 1
   fi
-  SPEED_OPEN=$(_jget is_speedup "$r")
-  IS_SPEEDUP=$(_jget speed_open "$r")
+  # 命名对齐语义：IS_SPEEDUP 才是「是否已在提速」，SPEED_OPEN 是 v1 的开关字段
+  # （v2 下恒 false，仅作参考；1.3.1 修正了此前两者互换导致的误读）
+  IS_SPEEDUP=$(_jget is_speedup "$r")
+  SPEED_OPEN=$(_jget speed_open "$r")
   # v2 无 start_time/end_time：已提速时补查 v1 取会话时段（仅用于日志展示）
-  if [ "$SPEED_OPEN" = "true" ]; then
+  if [ "$IS_SPEEDUP" = "true" ]; then
     local r1; r1=$(_api_get "v1/check_status" "user_id=${KP_USERID}")
     START_TIME=$(_jget start_time "$r1")
     END_TIME=$(_jget end_time "$r1")
@@ -263,8 +521,9 @@ _do_bind() {
 do_status() {
   _load_cred
   [ -z "$KP_USERID" ] && { _warn "未导入凭证"; _state_write "no_cred" "未导入凭证"; return 1; }
+  _ensure_token "$RENEW_BEFORE" || _warn "凭证续期失败：${MSG}（改用现有 token 查询）"
   _query_status || { _state_write "no_upgrade" "${MSG}"; return 1; }
-  if [ "$SPEED_OPEN" = "true" ]; then
+  if [ "$IS_SPEEDUP" = "true" ]; then
     _state_write "running" ""
     _log "提速中：下行 $((CUR_DOWN/1024))M → 上限 $((MAX_DOWN/1024))M  会话 ${START_TIME} ~ ${END_TIME}"
   else
@@ -276,9 +535,12 @@ do_status() {
 do_up() {
   _load_cred; _inherit_state
   [ -z "$KP_USERID" ] && _die "未导入凭证"
-  [ -z "$KP_TOKEN" ] && { _warn "缺少 access_token"; _state_write "no_cred" "缺少 access_token，请 import-token"; return 1; }
+  if ! _ensure_token "$RENEW_BEFORE" && [ -z "$KP_TOKEN" ]; then
+    _warn "缺少可用 access_token（且无 refresh_token 可续期）"
+    _state_write "no_cred" "缺少 access_token，请 import-token"; return 1
+  fi
   _query_status >/dev/null 2>&1
-  if [ "$SPEED_OPEN" = "true" ] && [ "${BOOST_OK:-0}" = "1" ]; then
+  if [ "$IS_SPEEDUP" = "true" ] && [ "${BOOST_OK:-0}" = "1" ]; then
     _log "已在提速状态，跳过重复下发"
     _state_write "running" ""; return 0
   fi
@@ -306,12 +568,23 @@ do_down() {
   return 0
 }
 do_renew() {
-  # 新协议无 loginKey 续期：token 由用户在页面重新导出。
-  # 这里查一次状态，若 token 失效给出明确提示。
+  # 1.3.2：优先 refresh_token；该客户端不发放 refresh_token，故主力是「自轮换」
+  # （当前 token → 授权码 → 新 token），不再需要用户在浏览器重新导出。
   _load_cred
-  [ -z "$KP_TOKEN" ] && { _warn "新协议 token 需从官方页面重新导出（import-token）"; return 1; }
-  _query_status && { _log "凭证有效（token 未过期）"; return 0; }
-  _warn "凭证检查失败：${MSG}"
+  local old_rf="${KPN_REFRESH_FORCE:-0}" old_rt="${KPN_ROTATE_FORCE:-0}"
+  KPN_REFRESH_FORCE=1; KPN_ROTATE_FORCE=1
+  if [ -n "${KP_REFRESH_TOKEN:-}" ] && _do_refresh; then
+    KPN_REFRESH_FORCE="$old_rf"; KPN_ROTATE_FORCE="$old_rt"
+    _log "凭证续期成功（refresh_token），剩余 $(_token_ttl)s"
+    return 0
+  fi
+  if _do_rotate; then
+    KPN_REFRESH_FORCE="$old_rf"; KPN_ROTATE_FORCE="$old_rt"
+    _log "凭证续期成功（自轮换），剩余 $(_token_ttl)s"
+    return 0
+  fi
+  KPN_REFRESH_FORCE="$old_rf"; KPN_ROTATE_FORCE="$old_rt"
+  _warn "凭证续期失败：${MSG}"
   return 1
 }
 do_run_once() {
@@ -322,7 +595,7 @@ do_run_once() {
     _log "状态查询失败：${MSG}"
     return 1
   fi
-  if [ "$SPEED_OPEN" = "true" ]; then
+  if [ "$IS_SPEEDUP" = "true" ]; then
     BOOST_OK=1
     _state_write "running" ""
     _log "已在提速状态（会话 ${START_TIME} ~ ${END_TIME}），无需下发"
@@ -345,12 +618,20 @@ do_import_token() {
   local json="${1:-}"
   [ -z "$json" ] && _die "用法：$0 import-token '<浏览器导出的 JSON>'"
   KP_TOKEN=$(printf '%s' "$json" | sed -n 's/.*"access_token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
-  local uid; uid=$(printf '%s' "$json" | sed -n 's/.*"user_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+  local rt uid
+  rt=$(printf '%s' "$json" | sed -n 's/.*"refresh_token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
+  uid=$(printf '%s' "$json" | sed -n 's/.*"user_id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)
   [ -z "$KP_TOKEN" ] && _die "JSON 中未找到 access_token"
   [ -n "$uid" ] && KP_USERID="$uid"
   [ -z "$KP_USERID" ] && _die "JSON/配置中未找到 user_id"
+  KP_REFRESH_TOKEN="$rt"
   _save_cred_fields
-  _log "凭证已导入（user_id=${KP_USERID}, token 长度=${#KP_TOKEN}）"
+  _log "凭证已导入（user_id=${KP_USERID}, token 长度=${#KP_TOKEN}, 剩余 $(_token_ttl)s）"
+  if [ -n "$rt" ]; then
+    _log "refresh_token 已保存（长度=${#rt}）→ 续期走 refresh 通道"
+  else
+    _log "无 refresh_token（该客户端属公开客户端，本就不发放）→ 续期走自轮换，token 未过期前会自动滚下去"
+  fi
 }
 do_token_set() {
   local tok="${1:-}"
@@ -362,6 +643,19 @@ do_token_set() {
 }
 # 兼容 init.d 调用：新协议无临时登录会话，此命令为空操作
 do_login_cancel() { return 0; }
+# 只做自轮换（不碰 refresh_token），用于排障定位是哪条路径生效
+do_rotate_cmd() {
+  local old="${KPN_ROTATE_FORCE:-0}"
+  KPN_ROTATE_FORCE=1
+  if _do_rotate; then
+    KPN_ROTATE_FORCE="$old"
+    _log "自轮换成功，access_token 剩余 $(_token_ttl)s"
+    return 0
+  fi
+  KPN_ROTATE_FORCE="$old"
+  _warn "自轮换失败：${MSG}"
+  return 1
+}
 
 # ------------------------------- 入口 ----------------------------------------
 # 库模式：KPN2_LIB=1 时只加载函数、不执行入口（供单元测试 source）
@@ -370,10 +664,17 @@ do_login_cancel() { return 0; }
 cmd="${1:-status}"
 case "$cmd" in
   status|up|down|renew|run-once|daemon|state|login-cancel) "do_$(echo "$cmd" | tr '-' '_')" ;;
+  refresh)       do_renew ;;   # 别名：与 renew 同一动作（静默续期）
+  rotate)        _load_cred; do_rotate_cmd ;;   # 只做自轮换（排障用）
   import-token)  do_import_token "${2:-}" ;;
   token-set)     do_token_set "${2:-}" ;;
+  # 新协议无账号密码登录入口（OAuth2 由浏览器完成），给 LuCI 明确回包而不是"命令不存在"
+  login-prepare|login-submit|login-refresh)
+    echo "STAGE=error"
+    echo "MSG=新协议不支持在此登录：请在浏览器打开官方提速页登录，用 docs/export-token-console.js 导出凭证后导入"
+    exit 1 ;;
   *)
-    echo "用法: $0 {status|up|down|renew|run-once|daemon|state}"
+    echo "用法: $0 {status|up|down|renew|refresh|rotate|run-once|daemon|state}"
     echo "      $0 import-token '<浏览器导出的 JSON>'"
     echo "      $0 token-set '<access_token>'"
     exit 1 ;;

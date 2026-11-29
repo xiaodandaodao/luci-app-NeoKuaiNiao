@@ -9,7 +9,13 @@
 var CRED_PATH  = '/etc/neokuainiao/cred.env';
 var STATE_PATH = '/var/run/neokuainiao/status.json';
 var LOGIN_PW   = '/var/run/neokuainiao/login.pw';
-var KPN        = '/usr/libexec/neokuainiao/kpn.sh';
+var KPN_V1     = '/usr/libexec/neokuainiao/kpn.sh';
+var KPN_V2     = '/usr/libexec/neokuainiao/kpn2.sh';
+
+/* 按 uci proto 选核心脚本：默认 v2（新协议），proto=v1 回退旧协议 */
+function kpnBin() {
+	return (uci.get('neokuainiao', 'main', 'proto') === 'v1') ? KPN_V1 : KPN_V2;
+}
 var INITD      = '/etc/init.d/neokuainiao';
 
 var STATE_TEXT = {
@@ -47,7 +53,7 @@ function readState() {
 }
 
 function runKpn(cmd) {
-	return fs.exec(KPN, [ cmd ]).then(function (res) {
+	return fs.exec(kpnBin(), [ cmd ]).then(function (res) {
 		var out = (res.stdout || '').trim();
 		if (res.code !== 0 && !out)
 			out = (res.stderr || '').trim() || ('返回码 ' + res.code);
@@ -98,6 +104,7 @@ return view.extend({
 				[ _('线路'), (st.province || '—') + ' / ' + (st.sp || '—') ],
 				[ _('拨号账号'), st.dial || '—' ],
 				[ _('最近提速'), fmtTime(st.last_up) ],
+				[ _('凭证'), tokenDesc(st) ],
 				[ _('状态更新'), fmtTime(st.ts) ]
 			];
 			if (st.msg) rows.push([ _('附加信息'), st.msg ]);
@@ -114,6 +121,16 @@ return view.extend({
 						E('td', { 'class': 'td' }, r[1])
 					]);
 				})));
+		}
+
+		function tokenDesc(st) {
+			if (!st.has_session) return _('未导入');
+			var ttl = parseInt(st.token_ttl, 10);
+			var left = (ttl > 0) ? _('剩余 %d 分钟').format(Math.round(ttl / 60)) : _('已过期');
+			if (ttl <= 0) return left + _('（请重新导入登录态）');
+			if (st.renew === 'refresh') return left + _('（到期前自动续期）');
+			if (st.renew === 'rotate') return left + _('（到期前自动轮换）');
+			return left;
 		}
 
 		function refresh() {
@@ -134,7 +151,7 @@ return view.extend({
 		var btnRow = E('div', { 'class': 'cbi-page-actions', 'style': 'text-align:left;margin:0 0 1em' }, [
 			E('button', {
 				'class': 'btn cbi-button cbi-button-action',
-				'click': ui.createHandlerFn(this, function () { return doAction('run-once', _('立即提速并心跳')); })
+				'click': ui.createHandlerFn(this, function () { return doAction('run-once', _('立即提速')); })
 			}, _('立即提速')),
 			E('button', {
 				'class': 'btn cbi-button cbi-button-reset',
@@ -142,8 +159,8 @@ return view.extend({
 			}, _('恢复带宽')),
 			E('button', {
 				'class': 'btn cbi-button',
-				'click': ui.createHandlerFn(this, function () { return doAction('renew', _('续期会话')); })
-			}, _('续期会话')),
+				'click': ui.createHandlerFn(this, function () { return doAction('renew', _('续期凭证')); })
+			}, _('续期凭证')),
 			E('button', {
 				'class': 'btn cbi-button',
 				'click': ui.createHandlerFn(this, function () {
@@ -164,7 +181,7 @@ return view.extend({
 		credArea = E('textarea', {
 			'class': 'cbi-input-textarea',
 			'style': 'width:100%;min-height:9em;font-family:monospace;font-size:12px',
-			'placeholder': "KP_USERID='...'\nKP_LOGINKEY='...'\nKP_SESSION='...'\nKP_PEERID='...'\nKP_DEVICESIGN='...'"
+			'placeholder': "{\"access_token\":\"...\",\"refresh_token\":\"...\",\"user_id\":\"...\"}\n（或直接粘贴 cred.env 全文）"
 		});
 		credArea.value = credText;
 
@@ -174,9 +191,36 @@ return view.extend({
 				ui.addNotification(null, E('p', {}, _('内容为空，未保存')), 'warning');
 				return Promise.resolve();
 			}
-			if (txt.indexOf('KP_USERID') < 0 || txt.indexOf('KP_PEERID') < 0) {
-				ui.addNotification(null, E('p', {}, _('内容缺少 KP_USERID 或 KP_PEERID，请粘贴完整的 cred.env 内容')), 'error');
+			// 新协议凭证只需 KP_TOKEN（+ 可选 KP_REFRESH_TOKEN）；旧协议才需要 PEERID/devicesign
+			var isV1 = (uci.get('neokuainiao', 'main', 'proto') === 'v1');
+			var ok = isV1
+				? (txt.indexOf('KP_USERID') >= 0 && txt.indexOf('KP_PEERID') >= 0)
+				: (txt.indexOf('KP_TOKEN') >= 0 || txt.indexOf('access_token') >= 0);
+			if (!ok) {
+				ui.addNotification(null, E('p', {},
+					isV1 ? _('内容缺少 KP_USERID 或 KP_PEERID，请粘贴完整的 cred.env 内容')
+					     : _('内容缺少 KP_TOKEN / access_token，请粘贴登录态导出结果')), 'error');
 				return Promise.resolve();
+			}
+			// 粘贴 JSON（浏览器导出的登录态）时不能直接写 cred.env（那是 shell 变量格式），
+			// 必须走脚本 import-token 解析后再落盘，否则 source 失败、token 变空。
+			var asJson = (!isV1 && txt.charAt(0) === '{');
+			if (asJson) {
+				return fs.exec(kpnBin(), [ 'import-token', txt ]).then(function (res) {
+					var txtOut = ((res.stdout || '') + (res.stderr || '')).trim();
+					ui.addNotification(null, E('pre', { 'style': 'white-space:pre-wrap;margin:0' }, txtOut || _('已导入')),
+						res.code === 0 ? 'info' : 'warning');
+					if (res.code === 0) {
+						// 导入成功即自动开启服务并跑一轮
+						uci.set('neokuainiao', 'main', 'enabled', '1');
+						return uci.save().then(function () {
+							return fs.exec('/etc/init.d/neokuainiao', [ 'restart' ]).catch(function () {});
+						}).then(function () { return refresh(); });
+					}
+					return refresh();
+				}).catch(function (e) {
+					ui.addNotification(null, E('p', {}, _('导入失败：') + (e.message || e)), 'error');
+				});
 			}
 			return fs.write(CRED_PATH, txt + '\n', 384).then(function () {
 				ui.addNotification(null, E('p', {}, _('凭证已保存（权限 600）')), 'info');
@@ -194,15 +238,13 @@ return view.extend({
 	var credPanel = E('div', { 'class': 'cbi-section' }, [
 		E('h3', {}, _('凭证导入（备用方式）')),
 		E('p', { 'class': 'cbi-section-descr' }, [
-			_('不想在路由器上输密码时，可以在电脑上（与路由器同一出口 IP）执行一次登录，把生成的文件内容粘贴到这里：'),
+			_('v1.3 新协议用 OAuth2 凭证：在电脑浏览器打开官方提速页登录，跑一次仓库里的 docs/export-token-console.js，把输出的那一行 JSON 粘到这里。'),
 			E('br'),
-			E('code', {}, './kp-login.sh auto'),
+			E('code', {}, 'https://vip.xunlei.com/pages/2023/broadband-speed/m/'),
 			E('br'),
-			E('code', {}, 'cat /tmp/kp-state.env'),
+			_('导入后不需要再管 2 小时有效期：access_token 到期前 1 小时，路由器会用当前凭证换取授权码再换一张新凭证（官方前端的同一套授权码流程），自动滚下去。'),
 			E('br'),
-			_('（kp-login.sh 需与路由器处于同一出口 IP；登录成功后把上面命令的输出整段粘进下方文本框）'),
-			E('br'),
-			_('提示：loginKey 有效期长，日常靠它静默续期；peerID / devicesign 必须与登录时一致，请勿手改。')
+			_('提示：access_token 等同登录授权，请勿截图或转发；导入后文件权限自动设为 600。')
 		]),
 			credArea,
 			E('div', { 'style': 'margin-top:.8em' },
@@ -284,7 +326,7 @@ return view.extend({
 					.then(function () { return uci.apply(); })
 					.catch(function () {})
 					.then(function () { return fs.exec(INITD, [ 'restart' ]).catch(function () {}); })
-					.then(function () { return fs.exec(KPN, [ 'run-once' ]).catch(function () {}); })
+					.then(function () { return fs.exec(kpnBin(), [ 'run-once' ]).catch(function () {}); })
 					.then(function () { return refresh(); });
 			}
 
@@ -302,7 +344,7 @@ return view.extend({
 			lgnMsg.textContent = _('正在登录并获取验证码…');
 			hideCaptcha();
 			return fs.write(LOGIN_PW, p, 384).then(function () {
-				return fs.exec(KPN, [ 'login-prepare', u ]);
+				return fs.exec(kpnBin(), [ 'login-prepare', u ]);
 			}).then(function (res) {
 				var kv = parseKV(res.stdout);
 				if (!kv.STAGE) {
@@ -320,7 +362,7 @@ return view.extend({
 			var c = (lgnCap.value || '').replace(/\s+/g, '');
 			if (!c) { ui.addNotification(null, E('p', {}, _('请填写验证码')), 'warning'); return Promise.resolve(); }
 			lgnMsg.textContent = _('正在校验验证码…');
-			return fs.exec(KPN, [ 'login-submit', c ]).then(function (res) {
+			return fs.exec(kpnBin(), [ 'login-submit', c ]).then(function (res) {
 				var kv = parseKV(res.stdout);
 				if (!kv.STAGE) {
 					lgnMsg.textContent = (res.stderr || _('脚本无输出')).trim();
@@ -334,7 +376,7 @@ return view.extend({
 
 		function doRefreshCode() {
 			lgnMsg.textContent = _('正在换一张…');
-			return fs.exec(KPN, [ 'login-refresh' ]).then(function (res) {
+			return fs.exec(kpnBin(), [ 'login-refresh' ]).then(function (res) {
 				var kv = parseKV(res.stdout);
 				if (kv.STAGE === 'captcha') return handleLoginKV(kv);
 				lgnMsg.textContent = (kv.MSG || res.stderr || _('换图失败'));
@@ -375,7 +417,7 @@ return view.extend({
 
 		/* ---------------- 设置表单 ---------------- */
 	var m = new form.Map('neokuainiao', _('迅雷快鸟提速'),
-		_('用上面的账号密码登录（或导入凭证）后开启服务，路由器会常驻保活：查带宽 → 按需提速 → 心跳保活，掉速自动重试。'));
+		_('导入凭证后开启服务：路由器定时查询提速状态 → 需要时重新下发 open → access_token 到期前自动轮换续期。新协议没有心跳接口，保持提速靠「定时重连」。'));
 
 		var s = m.section(form.NamedSection, 'main', 'neokuainiao', _('基本设置'));
 		s.anonymous = true;
@@ -385,7 +427,7 @@ return view.extend({
 		o.rmempty = false;
 
 	o = s.option(form.Value, 'interval', _('轮询间隔（秒）'),
-		_('两轮处理（查带宽 → 心跳保活）之间的等待时间。服务端把提速/心跳视为同类「点击」请求、最小间隔约 120 秒：提完速的当轮会自动跳过心跳，点击窗口内也只保活不点击；掉速（513/824）按 130 秒快速重提，2204 瞬时错误按下面的间隔重试，其他失败按 300 秒重试。建议 300~900。'));
+		_('两轮处理（查状态 → 按需提速）之间的等待时间。服务端把提速/心跳视为同类「点击」请求、最小间隔约 120 秒：提完速的当轮会自动跳过心跳，点击窗口内也只保活不点击；掉速（513/824）按 130 秒快速重提，2204 瞬时错误按下面的间隔重试，其他失败按 300 秒重试。建议 300~900。'));
 	o.datatype = 'range(120,3600)';
 	o.placeholder = '300';
 	o.rmempty = false;
@@ -424,7 +466,11 @@ return view.extend({
 		poll.start();
 
 		return map.render().then(function (node) {
-			return E('div', {}, [ statusPanel, loginPanel, credPanel, node ]);
+			// 新协议没有账号密码登录入口（OAuth2 由浏览器完成），v2 下不渲染登录区
+			var isV1Proto = (uci.get('neokuainiao', 'main', 'proto') === 'v1');
+			return E('div', {}, isV1Proto
+				? [ statusPanel, loginPanel, credPanel, node ]
+				: [ statusPanel, credPanel, node ]);
 		}).then(function (node) {
 			return refresh().then(function () { return node; });
 		});

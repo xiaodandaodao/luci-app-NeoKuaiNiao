@@ -5,9 +5,11 @@
 - **仓库**：[github.com/xiaodandaodao/luci-app-NeoKuaiNiao](https://github.com/xiaodandaodao/luci-app-NeoKuaiNiao)
 - **License**：MIT
 - **维护者**：xiaodandaodao
-- **当前版本**：1.3.0-1（QWRT / OpenWrt 21.02+ 实装验证，`PKGARCH:=all` 纯脚本包）
-  - **1.3.0：迁移官方新协议 `speedup.xunlei.com`（OAuth2 Bearer）。** 旧协议 `api.portal.swjsq.vip.xunlei.com:81` 的 `/v2/upgrade` 在官方新通道与插件旧通道交替时返回 `errno=805`（proxy failed to communicate with js net server#），表现为「显示提速但速度上不去」。新协议与官方走同一通道，消除互斥。守护进程改为查 `v1/check_status` 的 `speed_open`（准确开关），按整点会话自动续期，下发用 `POST v1/open`、关闭用 `POST v1/close`。
-    - **凭证变更**：需从官方提速页登录态导出 `access_token`（浏览器控制台脚本见仓库 docs），用 `neokuainiao import-token '<json>'` 或 `token-set '<token>'` 导入。token 约 2 小时有效，过期用 `import-token` 重新导入；`check_status` 可按源 IP 反查，token 过期不立即掉速。
+- **当前版本**：1.3.2-1（QWRT / OpenWrt 21.02+ 实装验证，`PKGARCH:=all` 纯脚本包）
+  - **1.3.2：改为「授权码自轮换」续期（真正可用）。** 实测官方网页端是**公开客户端**：localStorage 里只有 `access_token` / `expires_at` / `expires_in` / `sub` / `user_id`，**不存在 refresh_token**（任意键名都没有），所以 1.3.1 的 refresh 路线在真实环境永远拿不到凭证。官方前端唯一的重授权手段是 OAuth2 授权码流程，1.3.2 照抄它：① `POST /v1/user/authorize`（`Authorization: Bearer <当前 token>`，带 `code_challenge`/S256）拿到 `code`（120s 有效）；② `POST /v1/auth/token`（`grant_type=authorization_code` + `code_verifier`）换一张新的 `access_token`（`exp` 重新 +7200s）。**只要在过期前滚动，就能一直续下去**，无需 refresh_token、无需人工导出、无需 sessionid。实测：19:22 用 18:40 那张 token 换出 19:22→21:22 的新 token。另一个探明的死路：`/v1/auth/signin/token`（sessionid → token）服务端强制要求 `client_secret`，公开客户端没有；设备码授权页 `/__/auth/device/` 已 404。
+  - **1.3.1：access_token 自动续期（refresh_token 路线，本客户端不发放，仅作备用）。** 新协议的 `access_token` 是 JWT，`exp - iat = 7200s`（2 小时）；过期后 `check_status` 退化为 `ret=16`，daemon 既判断不了状态也下发不了 `open`，IP 变动（家用宽带 2–5 天变一次）时就再也提不回来。1.3.1 用 OAuth2 `refresh_token` 走 `POST https://xluser-ssl.xunlei.com/v1/auth/token`（`grant_type=refresh_token`，实测**不需要 client_secret**）在到期前 10 分钟静默换新，并把 rotation 后的新 `refresh_token` 写回 `cred.env`；`v1/open`/`v1/close` 收到 `ret=16` 时也会自动续期并重试一次。失败按 30 分钟退避，避免触发风控。**只要导入时带上 `refresh_token`，就不再有 2 小时人工导出这回事。**
+  - **1.3.0：迁移官方新协议 `speedup.xunlei.com`（OAuth2 Bearer）。** 旧协议 `api.portal.swjsq.vip.xunlei.com:81` 的 `/v2/upgrade` 在官方新通道与插件旧通道交替时返回 `errno=805`（proxy failed to communicate with js net server#），表现为「显示提速但速度上不去」。新协议与官方走同一通道，消除互斥。守护进程改为查 `v2/check_status` 的 `is_speedup`（`v1` 在用户主动关闭时返回 `ret=5`、`speed_open` 在 `v2` 下恒 false，都不可用于判断），按整点会话自动续期，下发用 `POST v1/open`、关闭用 `POST v1/close`。
+    - **凭证变更**：从官方提速页登录态导出凭证（浏览器控制台脚本 `docs/export-token-console.js`），用 `neokuainiao import-token '<json>'` 导入即可。**导入一次就有长期有效**：access_token 到期前 1 小时（剩 3600s）路由器自动用授权码轮换出新 token 并写回 `cred.env`；`renew` / `refresh` / `rotate` 可手动触发。只有一种情况需要重新导出——token 已经完全过期（自轮换的前提是手上还有一张没过期的 token）。
     - **回退**：`uci set neokuainiao.main.proto=v1 && uci commit neokuainiao` 可切回旧协议 `kpn.sh`（旧脚本仍随包发布）；删除该选项或设为 `v2` 回到新协议。
     - 依赖改为 `curl` + `ca-certificates`（新协议全走 HTTPS）。旧协议相关代码完整保留以便回退。
   - 1.2.3-3：实验性地在 `upgrade` / `keepalive` / `recover` 请求中剥除服务端 `dial_account` 开头的 `2-`，本地状态仍保留服务端原值。依据是官方客户端页面显示的宽带账号不带此前缀；接口字段本身的前缀定义未找到官方说明。若请求仍失败，应恢复前一版。
@@ -187,8 +189,9 @@ cat /tmp/kp-state.env       # 把输出整段粘到页面「凭证导入」里�
 ```bash
 neokuainiao status                 # 查带宽（当前 / 上限）
 neokuainiao up | down              # 下发提速 / 恢复带宽
-neokuainiao renew                  # 用 loginKey 静默续期 sessionID
-neokuainiao run-once               # 一轮完整流程：探测 → 提速 → 心跳
+neokuainiao renew | refresh        # 续期（有 refresh_token 走 refresh，否则授权码自轮换）
+neokuainiao rotate                 # 只做自轮换（排障用）
+neokuainiao run-once               # 一轮完整流程：查状态 → 按需 open（新协议无心跳）
 neokuainiao state                  # 打印状态 JSON
 
 # 登录（密码用文件传，不进 argv）
