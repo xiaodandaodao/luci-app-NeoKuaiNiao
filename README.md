@@ -5,7 +5,8 @@
 - **仓库**：[github.com/xiaodandaodao/luci-app-NeoKuaiNiao](https://github.com/xiaodandaodao/luci-app-NeoKuaiNiao)
 - **License**：MIT
 - **维护者**：xiaodandaodao
-- **当前版本**：1.3.3-1（QWRT / OpenWrt 21.02+ 实装验证，`PKGARCH:=all` 纯脚本包）
+- **当前版本**：1.3.4-1（QWRT / OpenWrt 21.02+ 实装验证，`PKGARCH:=all` 纯脚本包）
+  - **1.3.4：状态卡补回「线路」+ 凭证倒计时改秒级。** 1.3.3 精简时把「线路（省份 / 运营商）」一起删了，现在加回状态卡副行（`线路 广东 / 电信 · 账号 … · 最近提速 …`）。另外修一个体验问题：原来「凭证剩余」只有 `N 小时 M 分`、且只有 daemon 每 `interval` 秒（默认 300）重写状态文件时才变，看起来像卡住不动。现在状态文件多写一个 `token_exp`（绝对过期时刻），前端以 `token_exp - ts` 为基准、按本地流逝每秒自减，显示 `凭证 剩余 1:59:32 · 自动续期`，与实际过期时间一致；**不额外请求服务端**，不影响风控，也不受浏览器/路由器时钟差影响（旧版状态文件没有 `token_exp` 时自动退回 `token_ttl` 差值模式）。
   - **1.3.3：页面内账号密码登录 + 界面精简。** 首次使用**不再需要跑控制台脚本**：在 LuCI 里填迅雷账号和密码即可。做法照抄官方登录页的两步——① `POST /v1/shield/captcha/init`（`action=POST:/v1/auth/signin`，`meta.username` 绑定账号）拿静默盾令牌 `captcha_token`（300s，**不需要用户识别图片**）；② `POST /v1/auth/signin`（`client_id` + `username` + `password` + `captcha_token`）换回 `access_token`，随即写入 `cred.env`，之后由 1.3.2 的自轮换接管。密码只走 tmpfs（`/var/run/neokuainiao/login.pw`，0600）并在请求后立即删除，请求体经 stdin 传递，`ps` 看不到。错误码已映射：`4022` 账号或密码错误、`4001/4002` 验证令牌被拒、`4021` 需要短信验证（此时改用粘贴令牌）。界面同时精简：状态只留「状态 / 带宽 / 账号 / 凭证」，去掉心跳、拨号账号、errno、刷新等无用项；「立即提速 / 停止提速」按状态自动切换；设置项只留「启用」「检查间隔」，旧协议专属参数在 `proto=v1` 时才出现。
   - **1.3.2：改为「授权码自轮换」续期（真正可用）。** 实测官方网页端是**公开客户端**：localStorage 里只有 `access_token` / `expires_at` / `expires_in` / `sub` / `user_id`，**不存在 refresh_token**（任意键名都没有），所以 1.3.1 的 refresh 路线在真实环境永远拿不到凭证。官方前端唯一的重授权手段是 OAuth2 授权码流程，1.3.2 照抄它：① `POST /v1/user/authorize`（`Authorization: Bearer <当前 token>`，带 `code_challenge`/S256）拿到 `code`（120s 有效）；② `POST /v1/auth/token`（`grant_type=authorization_code` + `code_verifier`）换一张新的 `access_token`（`exp` 重新 +7200s）。**只要在过期前滚动，就能一直续下去**，无需 refresh_token、无需人工导出、无需 sessionid。实测：19:22 用 18:40 那张 token 换出 19:22→21:22 的新 token。另一个探明的死路：`/v1/auth/signin/token`（sessionid → token）服务端强制要求 `client_secret`，公开客户端没有；设备码授权页 `/__/auth/device/` 已 404。
   - **1.3.1：access_token 自动续期（refresh_token 路线，本客户端不发放，仅作备用）。** 新协议的 `access_token` 是 JWT，`exp - iat = 7200s`（2 小时）；过期后 `check_status` 退化为 `ret=16`，daemon 既判断不了状态也下发不了 `open`，IP 变动（家用宽带 2–5 天变一次）时就再也提不回来。1.3.1 用 OAuth2 `refresh_token` 走 `POST https://xluser-ssl.xunlei.com/v1/auth/token`（`grant_type=refresh_token`，实测**不需要 client_secret**）在到期前 10 分钟静默换新，并把 rotation 后的新 `refresh_token` 写回 `cred.env`；`v1/open`/`v1/close` 收到 `ret=16` 时也会自动续期并重试一次。失败按 30 分钟退避，避免触发风控。**只要导入时带上 `refresh_token`，就不再有 2 小时人工导出这回事。**
@@ -105,12 +106,14 @@
 | `tools/build_ipk.py` | macOS/Linux 本地打 ipk（无需 SDK） |
 | `tools/kpn-watch.py` | 守护日志**只读**增量巡检：识别掉速 → 2204 风暴 → 恢复窗口，统计 2204/711/会话失效/续期/heal 决策/恢复耗时并分级。`--run` 在线巡检、`--replay <logread文本>` 离线回放、`--reset` 清状态；需带 paramiko 的 Python。状态在 `tmp/kpn-watch.state.json`，事件流水在 `tmp/YYYYMMDD-kpn-watch.jsonl`。**绝不下发 upgrade/recover** |
 | `tests/test_2204_retry.py` | 1.2.3 起的重试时序桩测试（不联网、不碰路由器）：`python3 tests/test_2204_retry.py` |
+| `tests/test_state_fields.py` | 1.3.4 起：`status.json` 的 `ts / token_ttl / token_exp` 三者自洽（前端秒级倒计时的前提）：`python3 tests/test_state_fields.py` |
+| `tests/test_ui_line_map.js` | 1.3.4 起：`region/isp` 代码（`js` / `ctjs`）翻中文的回归测试：`node tests/test_ui_line_map.js` |
 
 ## 安装
 
 ```bash
 # 装包（QWRT 是 opkg；dropbear 无 sftp，别用 scp，走管道）
-cat luci-app-NeoKuaiNiao/dist/luci-app-neokuainiao_1.2.3-3_all.ipk \
+cat luci-app-NeoKuaiNiao/dist/luci-app-neokuainiao_1.3.4-1_all.ipk \
   | ssh root@192.168.1.1 'cat > /tmp/kpn.ipk'
 ssh root@192.168.1.1 'opkg install /tmp/kpn.ipk'
 ```
@@ -137,7 +140,7 @@ gzip 魔数、成员名与顺序、`debian-binary` 内容、以及 postinst/prer
 自检方法：
 
 ```bash
-file dist/luci-app-neokuainiao_1.2.3-3_all.ipk   # 应显示 gzip compressed data
+file dist/luci-app-neokuainiao_1.3.4-1_all.ipk   # 应显示 gzip compressed data
 tar tzf dist/luci-app-neokuainiao_1.1.9-1_all.ipk
 #   ./debian-binary
 #   ./data.tar.gz

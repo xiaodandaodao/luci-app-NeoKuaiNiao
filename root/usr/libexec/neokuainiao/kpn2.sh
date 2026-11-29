@@ -405,7 +405,7 @@ _inherit_state() {
   return 0
 }
 _state_write() {
-  local state="$1" msg="${2:-}" ttl
+  local state="$1" msg="${2:-}" ttl exp
   _inherit_last_up
   # 续期能力：refresh（有长期凭证）> rotate（自轮换滚下去）> none
   if [ -n "${KP_REFRESH_TOKEN:-}" ]; then RENEW_MODE=refresh
@@ -415,16 +415,20 @@ _state_write() {
   # token 剩余寿命（秒）；无法解析写 -1，供 LuCI 展示「还有多久过期」
   ttl=$(_token_ttl 2>/dev/null)
   case "$ttl" in ''|*[!0-9-]*) ttl=-1 ;; esac
+  # token 绝对过期时刻（epoch）。前端要用它做秒级倒计时：
+  # 只给 ttl 的话，状态文件每 interval 秒才写一次，倒计时会卡住不动。
+  exp=$(_jwt_exp "${KP_TOKEN:-}" 2>/dev/null)
+  case "$exp" in ''|*[!0-9]*) exp=0 ;; esac
   mkdir -p "$RUN_DIR"
   cat > "$ST_FILE.$$" <<EOF
-{"ts":$(date +%s),"state":"${state}","renew":"${RENEW_MODE}","cur_down":${CUR_DOWN:-0},"max_down":${MAX_DOWN:-0},"up_cur":${UP_CUR:-0},"up_supported":${UP_SUPPORTED:-0},"errno":"${ERRNO}","msg":"${msg}","province":"${PROVINCE}","sp":"${SP}","dial":"","userid":"${KP_USERID:-}","has_session":"$([ -n "${KP_TOKEN:-}" ] && echo 1 || echo 0)","has_refresh":"$([ -n "${KP_REFRESH_TOKEN:-}" ] && echo 1 || echo 0)","token_ttl":${ttl},"last_up":${LAST_UP:-0},"boost_ok":${BOOST_OK:-0}}
+{"ts":$(date +%s),"state":"${state}","renew":"${RENEW_MODE}","cur_down":${CUR_DOWN:-0},"max_down":${MAX_DOWN:-0},"up_cur":${UP_CUR:-0},"up_supported":${UP_SUPPORTED:-0},"errno":"${ERRNO}","msg":"${msg}","province":"${PROVINCE}","sp":"${SP}","dial":"","userid":"${KP_USERID:-}","has_session":"$([ -n "${KP_TOKEN:-}" ] && echo 1 || echo 0)","has_refresh":"$([ -n "${KP_REFRESH_TOKEN:-}" ] && echo 1 || echo 0)","token_ttl":${ttl},"token_exp":${exp},"last_up":${LAST_UP:-0},"boost_ok":${BOOST_OK:-0}}
 EOF
   mv "$ST_FILE.$$" "$ST_FILE" 2>/dev/null
   chmod 644 "$ST_FILE" 2>/dev/null
 }
 do_state() {
   _load_cred
-  [ -f "$ST_FILE" ] && cat "$ST_FILE" || echo '{"ts":0,"state":"unknown","cur_down":0,"max_down":0,"up_cur":0,"up_supported":0,"errno":"","msg":"","province":"","sp":"","dial":"","userid":"","has_session":0,"has_refresh":0,"token_ttl":-1,"last_up":0,"boost_ok":0}'
+  [ -f "$ST_FILE" ] && cat "$ST_FILE" || echo '{"ts":0,"state":"unknown","cur_down":0,"max_down":0,"up_cur":0,"up_supported":0,"errno":"","msg":"","province":"","sp":"","dial":"","userid":"","has_session":0,"has_refresh":0,"token_ttl":-1,"token_exp":0,"last_up":0,"boost_ok":0}'
 }
 
 # --------------------------- 新协议业务 -------------------------------------

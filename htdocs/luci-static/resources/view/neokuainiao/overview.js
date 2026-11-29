@@ -43,6 +43,44 @@ function fmtTime(ts) {
 	return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
 }
 
+/* 服务端 region/isp 返回的是代码（如 js / ctjs），这里翻成中文 */
+var REGION_CN = {
+	bj: '北京', tj: '天津', he: '河北', sx: '山西', nm: '内蒙古',
+	ln: '辽宁', jl: '吉林', hl: '黑龙江', sh: '上海', js: '江苏',
+	zj: '浙江', ah: '安徽', fj: '福建', jx: '江西', sd: '山东',
+	ha: '河南', hb: '湖北', hn: '湖南', gd: '广东', gx: '广西',
+	hi: '海南', cq: '重庆', sc: '四川', gz: '贵州', yn: '云南',
+	xz: '西藏', sn: '陕西', gs: '甘肃', qh: '青海', nx: '宁夏',
+	xj: '新疆', tw: '台湾', hk: '香港', mo: '澳门'
+};
+var ISP_CN = { ct: '电信', cu: '联通', cm: '移动', cbn: '广电', cr: '铁通' };
+
+function regionCn(code) {
+	var c = String(code || '').toLowerCase();
+	if (!c) return '';
+	return REGION_CN[c] || String(code).toUpperCase();
+}
+function ispCn(code) {
+	var c = String(code || '').toLowerCase();
+	if (!c) return '';
+	if (ISP_CN[c]) return ISP_CN[c];
+	var m = c.match(/^(cbn|ct|cu|cm|cr)/);
+	return (m && ISP_CN[m[1]]) ? ISP_CN[m[1]] : String(code).toUpperCase();
+}
+function lineText(st) {
+	var r = regionCn(st.province), i = ispCn(st.sp);
+	if (!r && !i) return '';
+	return [ r, i ].filter(function (x) { return !!x; }).join(' · ');
+}
+
+/* 秒级倒计时：1:59:32 / 59:32 */
+function fmtHMS(sec) {
+	var s = Math.max(0, Math.floor(sec));
+	var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+	var p = function (n) { return (n < 10 ? '0' : '') + n; };
+	return h > 0 ? (h + ':' + p(m) + ':' + p(x)) : (m + ':' + p(x));
+}
+
 function readState() {
 	return fs.read(STATE_PATH).then(function (s) {
 		try { return JSON.parse(s); } catch (e) { return null; }
@@ -85,6 +123,7 @@ return view.extend({
 		/* ================= 状态卡 ================= */
 		var badge   = E('span', { 'class': 'label' }, _('读取中'));
 		var speed   = E('div', { 'style': 'font-size:22px;font-weight:600;line-height:1.3;margin:.15em 0 .35em' }, '—');
+		var tokenBox = E('div', { 'style': 'font-size:14px;margin:0 0 .25em' }, '');
 		var metaBox = E('div', { 'class': 'cbi-section-descr', 'style': 'margin:0' }, '');
 		var hintBox = E('p', { 'class': 'cbi-section-descr', 'style': 'margin:.5em 0 0;color:#d9534f;display:none' }, '');
 		var toast   = E('div', { 'class': 'cbi-section-descr', 'style': 'min-height:1.2em;margin:.2em 0 0' }, '');
@@ -98,18 +137,44 @@ return view.extend({
 			'click': ui.createHandlerFn(this, function () { return act('down', _('停止提速')); })
 		}, _('停止提速'));
 
-		function tokenDesc(st) {
-			if (!st || !st.has_session) return _('未登录');
+		/* 最近一次读到的状态与读取时刻。倒计时按「绝对过期时刻 - 状态写入时刻」算，
+		   用本地流逝时间补偿，既不受路由器/浏览器时钟差影响，也不用等 daemon
+		   每 interval 秒重写状态文件才走一格。 */
+		var state = null, stateAt = 0;
+
+		function tokenRemain() {
+			var st = state;
+			if (!st || !(parseInt(st.has_session, 10))) return null;
+			var exp = parseInt(st.token_exp, 10) || 0;
+			var ts  = parseInt(st.ts, 10) || 0;
 			var ttl = parseInt(st.token_ttl, 10);
-			if (!(ttl > 0)) return _('已过期（需重新登录）');
-			var left = (ttl >= 3600)
-				? _('剩余 %d 小时 %d 分').format(Math.floor(ttl / 3600), Math.round((ttl % 3600) / 60))
-				: _('剩余 %d 分钟').format(Math.max(1, Math.round(ttl / 60)));
-			if (st.renew === 'refresh' || st.renew === 'rotate') return left + _(' · 自动续期');
-			return left;
+			var elapsed = (Date.now() - stateAt) / 1000;
+			if (exp > 0 && ts > 0) return Math.max(0, exp - ts - elapsed);
+			if (ttl >= 0) return Math.max(0, ttl - elapsed);	/* 旧状态文件没有 token_exp */
+			return null;
+		}
+
+		function paintToken() {
+			var st = state;
+			if (!st || !(parseInt(st.has_session, 10))) {
+				tokenBox.textContent = _('凭证 未登录');
+				return;
+			}
+			var left = tokenRemain(), txt;
+			if (left === null) {
+				txt = _('凭证 有效期未知');
+			} else if (left <= 0) {
+				txt = _('凭证 已过期（需重新登录）');
+			} else {
+				txt = _('凭证 剩余 %s').format(fmtHMS(left));
+				if (st.renew === 'refresh' || st.renew === 'rotate') txt += _(' · 自动续期');
+			}
+			tokenBox.textContent = txt;
 		}
 
 		function paint(st) {
+			state = st; stateAt = Date.now();
+
 			var t = STATE_TEXT[(st && st.state) || 'unknown'] || STATE_TEXT['unknown'];
 			badge.className = 'label ' + t[1];
 			badge.textContent = t[0];
@@ -118,6 +183,7 @@ return view.extend({
 				speed.textContent = '—';
 				metaBox.textContent = _('暂无状态数据，服务可能未启动');
 				hintBox.style.display = 'none';
+				tokenBox.textContent = _('凭证 未登录');
 				loginDetailsOpen(!hasCred, null);
 				return;
 			}
@@ -128,16 +194,18 @@ return view.extend({
 				? (mbps(cur) + '  →  ' + mbps(max))
 				: mbps(cur || max);
 
+			paintToken();
+
 			var logged = (st.has_session == 1 || st.has_session === '1');
 			var parts = [];
+			var line = lineText(st);
+			if (line) parts.push(_('线路 %s').format(line));
 			if (logged) {
 				parts.push(_('账号 %s').format(st.userid || '—'));
-				parts.push(tokenDesc(st));
 				if (st.last_up > 0) parts.push(_('最近提速 %s').format(fmtTime(st.last_up)));
-				metaBox.textContent = parts.join(' · ');
-			} else {
-				metaBox.textContent = _('尚未登录迅雷账号');
 			}
+			metaBox.textContent = logged ? parts.join(' · ')
+				: (parts.length ? parts.join(' · ') + ' · ' : '') + _('尚未登录迅雷账号');
 
 			if (!logged) {
 				hintBox.textContent = _('在下方输入迅雷账号和密码即可开始提速。');
@@ -173,11 +241,21 @@ return view.extend({
 		var statusPanel = E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, [ _('运行状态'), ' ', badge ]),
 			speed,
+			tokenBox,
 			metaBox,
 			hintBox,
 			E('div', { 'style': 'margin-top:.9em;display:flex;gap:.6em;flex-wrap:wrap' }, [ btnUp, btnDown ]),
 			toast
 		]);
+
+		/* 每秒刷新倒计时；离开页面后自动停表 */
+		var ticker = setInterval(function () {
+			var alive = (typeof statusPanel.isConnected === 'boolean')
+				? statusPanel.isConnected
+				: !!(document.body && document.body.contains(statusPanel));
+			if (!alive) { clearInterval(ticker); return; }
+			paintToken();
+		}, 1000);
 
 		/* ================= 登录卡 ================= */
 		var userIn = E('input', {
