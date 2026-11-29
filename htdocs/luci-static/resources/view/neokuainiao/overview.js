@@ -275,7 +275,11 @@ return view.extend({
 				lgnMsg.textContent = _('登录成功 userID=%s，凭证已写入').format(kv.USERID || '?');
 				ui.addNotification(null,
 					E('p', {}, _('登录成功，凭证已保存。正在开启服务并立即提速…')), 'info');
-				return uci.set('neokuainiao', 'main', 'enabled', '1')
+				// uci.set() 是同步方法（返回 undefined），不能接 .then()；
+				// 否则登录成功后抛出 "Cannot read properties of undefined (reading 'then')"，
+				// 导致 save/apply/restart/run-once 全不执行。先同步设值，再起 Promise 链。
+				uci.set('neokuainiao', 'main', 'enabled', '1');
+				return Promise.resolve()
 					.then(function () { return uci.save('neokuainiao'); })
 					.then(function () { return uci.apply(); })
 					.catch(function () {})

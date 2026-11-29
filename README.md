@@ -94,13 +94,14 @@
 | `root/usr/share/rpcd/acl.d/` | 权限（仅限本包脚本、凭证文件、`/var/run/neokuainiao/*`） |
 | `htdocs/.../view/neokuainiao/overview.js` | LuCI 页面（状态 / 登录 / 凭证导入 / 设置） |
 | `tools/build_ipk.py` | macOS/Linux 本地打 ipk（无需 SDK） |
+| `tools/kpn-watch.py` | 守护日志**只读**增量巡检：识别掉速 → 2204 风暴 → 恢复窗口，统计 2204/711/会话失效/续期/heal 决策/恢复耗时并分级。`--run` 在线巡检、`--replay <logread文本>` 离线回放、`--reset` 清状态；需带 paramiko 的 Python。状态在 `tmp/kpn-watch.state.json`，事件流水在 `tmp/YYYYMMDD-kpn-watch.jsonl`。**绝不下发 upgrade/recover** |
 | `tests/test_2204_retry.py` | 1.2.3 起的重试时序桩测试（不联网、不碰路由器）：`python3 tests/test_2204_retry.py` |
 
 ## 安装
 
 ```bash
 # 装包（QWRT 是 opkg；dropbear 无 sftp，别用 scp，走管道）
-cat luci-app-NeoKuaiNiao/dist/luci-app-neokuainiao_1.2.3-1_all.ipk \
+cat luci-app-NeoKuaiNiao/dist/luci-app-neokuainiao_1.2.3-2_all.ipk \
   | ssh root@192.168.1.1 'cat > /tmp/kpn.ipk'
 ssh root@192.168.1.1 'opkg install /tmp/kpn.ipk'
 ```
@@ -127,7 +128,7 @@ gzip 魔数、成员名与顺序、`debian-binary` 内容、以及 postinst/prer
 自检方法：
 
 ```bash
-file dist/luci-app-neokuainiao_1.2.3-1_all.ipk   # 应显示 gzip compressed data
+file dist/luci-app-neokuainiao_1.2.3-2_all.ipk   # 应显示 gzip compressed data
 tar tzf dist/luci-app-neokuainiao_1.1.9-1_all.ipk
 #   ./debian-binary
 #   ./data.tar.gz
@@ -137,7 +138,7 @@ tar tzf dist/luci-app-neokuainiao_1.1.9-1_all.ipk
 若仍要绕开 opkg，可用随包附送的负载包安装（不写 opkg 数据库，卸载需手工删文件）：
 
 ```bash
-cat luci-app-NeoKuaiNiao/dist/luci-app-neokuainiao-payload_1.2.3-1.tar.gz \
+cat luci-app-NeoKuaiNiao/dist/luci-app-neokuainiao-payload_1.2.3-2.tar.gz \
   | ssh root@192.168.1.1 'cat > /tmp/kpn.tar.gz'
 ssh root@192.168.1.1 'tar xzf /tmp/kpn.tar.gz -C / \
   && /etc/init.d/neokuainiao enable \

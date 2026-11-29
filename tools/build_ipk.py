@@ -100,6 +100,8 @@ def stage_tree(src, stage):
         for root, dirs, files in os.walk(src_root):
             dirs.sort()
             for f in sorted(files):
+                if f == ".DS_Store":
+                    continue
                 s = os.path.join(root, f)
                 rel = os.path.relpath(s, src_root).replace(os.sep, "/")
                 d = os.path.join(dst_root, rel)

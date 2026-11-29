@@ -1,0 +1,33 @@
+name: Build package
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Run regression tests
+        run: python3 tests/test_2204_retry.py
+      - name: Build IPK
+        run: python3 tools/build_ipk.py
+      - name: Upload package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: neokuainiao-1.2.3-2
+          path: |
+            dist/luci-app-neokuainiao_1.2.3-2_all.ipk
+            dist/luci-app-neokuainiao-payload_1.2.3-2.tar.gz
+          if-no-files-found: error
+          retention-days: 14
