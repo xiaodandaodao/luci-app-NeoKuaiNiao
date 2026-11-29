@@ -642,7 +642,96 @@ do_token_set() {
   _log "access_token 已更新（长度=${#KP_TOKEN}）"
 }
 # 兼容 init.d 调用：新协议无临时登录会话，此命令为空操作
-do_login_cancel() { return 0; }
+# ---------------------- 账号密码登录（新 SSO，1.3.3） -------------------------
+# 官方登录页走的是 @xbase/sso：
+#   1) POST {AUTH_BASE}/v1/shield/captcha/init
+#      {client_id, action:"POST:/v1/auth/signin", device_id, meta:{username}}
+#      → {"captcha_token":"ck0...", "expires_in":300}
+#      这是「静默盾」令牌，不需要用户识别图片（绑定了 meta.username，必须与登录账号一致）。
+#   2) POST {AUTH_BASE}/v1/auth/signin
+#      {client_id, username, password, captcha_token}
+#      → 成功返回 credentials（access_token / expires_in / sub / user_id）
+#      错误：4001 captcha_required / 4002 captcha_invalid / 4022 invalid_account_or_password
+# 密码只经 tmpfs（/var/run/neokuainiao/login.pw）传入，读后立即删除；请求体走 stdin，
+# 不进 argv，`ps` 看不到密码。
+
+# JSON 字符串转义（够用于账号/密码：反斜杠与双引号）
+_jesc() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
+_captcha_init() {
+  local user="$1" body r
+  body=$(printf '{"client_id":"%s","action":"POST:/v1/auth/signin","device_id":"%s","meta":{"username":"%s"}}' \
+    "$CLIENT_ID" "$DEVICE_ID" "$(_jesc "$user")")
+  r=$(printf '%s' "$body" | curl -s --max-time 20 -X POST -A "$UA" \
+    -H "Content-Type: application/json" -H "accept-language: zh-CN" -H "Origin: $AUTH_ORIGIN" \
+    --data-binary @- "$AUTH_BASE/v1/shield/captcha/init" 2>/dev/null)
+  _vraw "$r"
+  _jget captcha_token "$r"
+}
+
+# 输出供 LuCI 解析：STAGE=ok|error / USERID= / MSG=
+do_login_password() {
+  local user="${1:-}" pwfile="$RUN_DIR/login.pw" pw="${KPN_LOGIN_PW:-}"
+  local ct body r at uid ec desc ttl
+  _load_cred   # 保留已有 user_id，防止响应缺 sub 时把账号字段写空
+  if [ -z "$user" ]; then echo "STAGE=error"; echo "MSG=缺少账号"; return 1; fi
+  [ -n "$pw" ] || pw=$(cat "$pwfile" 2>/dev/null)
+  if [ -z "$pw" ]; then echo "STAGE=error"; echo "MSG=没有收到密码"; return 1; fi
+
+  ct=$(_captcha_init "$user")
+  if [ -z "$ct" ]; then
+    rm -f "$pwfile"
+    echo "STAGE=error"; echo "MSG=获取验证令牌失败（网络不通或接口已变更）"
+    return 1
+  fi
+
+  body=$(printf '{"client_id":"%s","username":"%s","password":"%s","captcha_token":"%s"}' \
+    "$CLIENT_ID" "$(_jesc "$user")" "$(_jesc "$pw")" "$ct")
+  r=$(printf '%s' "$body" | curl -s --max-time 25 -X POST -A "$UA" \
+    -H "Content-Type: application/json" -H "accept-language: zh-CN" -H "Origin: $AUTH_ORIGIN" \
+    --data-binary @- "$AUTH_BASE/v1/auth/signin" 2>/dev/null)
+  rm -f "$pwfile"; pw=""; body=""; unset pw body
+  _vraw "$r"
+
+  at=$(_jget access_token "$r")
+  uid=$(_jget sub "$r"); [ -z "$uid" ] && uid=$(_jget user_id "$r")
+  if [ -n "$at" ]; then
+    KP_TOKEN="$at"
+    [ -n "$uid" ] && KP_USERID="$uid"
+    [ -z "$KP_USERID" ] && KP_USERID="$(_jget user_id "$r")"
+    KP_REFRESH_TOKEN="$(_jget refresh_token "$r")"
+    [ -z "${KP_REFRESH_TOKEN:-}" ] && KP_REFRESH_TOKEN=""
+    _save_cred_fields
+    ttl=$(_token_ttl)
+    echo "STAGE=ok"
+    echo "USERID=${KP_USERID}"
+    echo "TTL=${ttl}"
+    echo "MSG=登录成功"
+    _log "账号密码登录成功（user_id=${KP_USERID}, token 剩余 ${ttl}s）"
+    return 0
+  fi
+
+  ec=$(_jget error_code "$r"); [ -z "$ec" ] && ec=$(_jget errorCode "$r")
+  desc=$(_jget error_description "$r"); [ -z "$desc" ] && desc=$(_jget errorDescription "$r")
+  case "$ec" in
+    4022) desc="账号或密码错误" ;;
+    4001|4002) desc="验证令牌被拒（${desc:-captcha}）" ;;
+    4021) desc="账号需要短信/身份验证，请改用「粘贴令牌」方式" ;;
+    '')   desc="${desc:-服务端未返回 access_token}" ;;
+  esac
+  _log "账号密码登录失败 error_code=${ec} ${desc}"
+  echo "STAGE=error"
+  echo "ERRORCODE=${ec}"
+  echo "MSG=${desc}"
+  # 只回传字段名（不含任何值），便于接口变更时快速定位
+  echo "DEBUG_KEYS=$(printf '%s' "$r" | grep -o '"[a-z_]*"[[:space:]]*:' | tr -d '":' | tr '\n' ',' | cut -c1-200)"
+  return 1
+}
+
+do_login_cancel() {
+  rm -f "$RUN_DIR/login.pw" 2>/dev/null
+  return 0
+}
 # 只做自轮换（不碰 refresh_token），用于排障定位是哪条路径生效
 do_rotate_cmd() {
   local old="${KPN_ROTATE_FORCE:-0}"
@@ -664,18 +753,21 @@ do_rotate_cmd() {
 cmd="${1:-status}"
 case "$cmd" in
   status|up|down|renew|run-once|daemon|state|login-cancel) "do_$(echo "$cmd" | tr '-' '_')" ;;
+  login-password) do_login_password "${2:-}" ;;
   refresh)       do_renew ;;   # 别名：与 renew 同一动作（静默续期）
   rotate)        _load_cred; do_rotate_cmd ;;   # 只做自轮换（排障用）
   import-token)  do_import_token "${2:-}" ;;
   token-set)     do_token_set "${2:-}" ;;
-  # 新协议无账号密码登录入口（OAuth2 由浏览器完成），给 LuCI 明确回包而不是"命令不存在"
+  login-password) do_login_password "${2:-}" ;;
+  # 1.3.3 起支持账号密码登录（新 SSO /v1/auth/signin）；图形验证码流程已不需要
   login-prepare|login-submit|login-refresh)
     echo "STAGE=error"
-    echo "MSG=新协议不支持在此登录：请在浏览器打开官方提速页登录，用 docs/export-token-console.js 导出凭证后导入"
+    echo "MSG=请用账号密码登录（kpn2.sh login-password <账号>），或粘贴令牌导入"
     exit 1 ;;
   *)
     echo "用法: $0 {status|up|down|renew|refresh|rotate|run-once|daemon|state}"
     echo "      $0 import-token '<浏览器导出的 JSON>'"
     echo "      $0 token-set '<access_token>'"
+    echo "      $0 login-password '<账号>'   # 密码从 /var/run/neokuainiao/login.pw 读"
     exit 1 ;;
 esac

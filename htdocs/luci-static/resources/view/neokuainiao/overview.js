@@ -11,24 +11,22 @@ var STATE_PATH = '/var/run/neokuainiao/status.json';
 var LOGIN_PW   = '/var/run/neokuainiao/login.pw';
 var KPN_V1     = '/usr/libexec/neokuainiao/kpn.sh';
 var KPN_V2     = '/usr/libexec/neokuainiao/kpn2.sh';
-
-/* 按 uci proto 选核心脚本：默认 v2（新协议），proto=v1 回退旧协议 */
-function kpnBin() {
-	return (uci.get('neokuainiao', 'main', 'proto') === 'v1') ? KPN_V1 : KPN_V2;
-}
 var INITD      = '/etc/init.d/neokuainiao';
 
+/* proto=v1 为旧协议回退模式（默认 v2 新协议） */
+function isV1()  { return uci.get('neokuainiao', 'main', 'proto') === 'v1'; }
+function kpnBin() { return isV1() ? KPN_V1 : KPN_V2; }
+
 var STATE_TEXT = {
-	'running':        [ '正常提速中', 'cbi-button-positive' ],
-	'up':             [ '提速已下发', 'cbi-button-positive' ],
-	'ok':             [ '线路可提速', 'cbi-button-positive' ],
-	'down':           [ '已恢复带宽', '' ],
-	'disabled':       [ '服务已关闭', '' ],
-	'no_cred':        [ '未导入凭证', 'cbi-button-negative' ],
-	'no_upgrade':     [ '线路不可提速', 'cbi-button-negative' ],
-	'up_fail':        [ '提速失败', 'cbi-button-negative' ],
-	'keepalive_fail': [ '心跳失败（可能已掉速）', 'cbi-button-negative' ],
-	'unknown':        [ '状态未知', '' ]
+	'running':    [ '提速中',   'cbi-button-positive' ],
+	'up':         [ '已提速',   'cbi-button-positive' ],
+	'ok':         [ '可提速',   'cbi-button-positive' ],
+	'down':       [ '未提速',   '' ],
+	'disabled':   [ '已停止',   '' ],
+	'no_cred':    [ '未登录',   'cbi-button-negative' ],
+	'no_upgrade': [ '不支持提速', 'cbi-button-negative' ],
+	'up_fail':    [ '提速失败', 'cbi-button-negative' ],
+	'unknown':    [ '未知',     '' ]
 };
 
 function mbps(kbps) {
@@ -42,8 +40,7 @@ function fmtTime(ts) {
 	if (t <= 0) return '—';
 	var d = new Date(t * 1000);
 	var p = function (n) { return (n < 10 ? '0' : '') + n; };
-	return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' +
-		p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+	return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
 }
 
 function readState() {
@@ -52,19 +49,18 @@ function readState() {
 	}).catch(function () { return null; });
 }
 
-function runKpn(cmd) {
-	return fs.exec(kpnBin(), [ cmd ]).then(function (res) {
+function runKpn(cmd, args) {
+	return fs.exec(kpnBin(), [ cmd ].concat(args || [])).then(function (res) {
 		var out = (res.stdout || '').trim();
 		if (res.code !== 0 && !out)
 			out = (res.stderr || '').trim() || ('返回码 ' + res.code);
-		// rc=2 = 被服务端限流（errno=711），稍后会自动恢复，不算失败
-		return { ok: res.code === 0 || res.code === 2, text: out };
+		// rc=2 = 服务端限流（errno=711），稍后自动恢复，不算失败
+		return { ok: res.code === 0 || res.code === 2, code: res.code, text: out };
 	}).catch(function (e) {
-		return { ok: false, text: e.message || String(e) };
+		return { ok: false, code: -1, text: e.message || String(e) };
 	});
 }
 
-/* 解析脚本输出的 KEY=VALUE（逐行，值为空也算一个键） */
 function parseKV(txt) {
 	var o = {};
 	(txt || '').split('\n').forEach(function (line) {
@@ -84,150 +80,228 @@ return view.extend({
 
 	render: function (data) {
 		var credText = data[1] || '';
-		var self = this;
-		var statusBody = E('div', {}, E('em', {}, _('读取中…')));
-		var actionMsg = E('p', { 'class': 'cbi-section-descr' }, '');
-		var credArea;
+		var hasCred = credText.indexOf('KP_TOKEN=') >= 0 || credText.indexOf('access_token') >= 0;
 
-		/* ---------------- 状态面板 ---------------- */
-		function paint(st) {
-			if (!st) {
-				statusBody.innerHTML = '';
-				statusBody.appendChild(E('em', {}, _('暂无状态数据，服务可能未运行')));
-				return;
-			}
-			var t = STATE_TEXT[st.state] || STATE_TEXT['unknown'];
-			var rows = [
-				[ _('当前状态'), E('span', { 'class': 'label ' + t[1] }, t[0]) ],
-				[ _('下行带宽'), mbps(st.cur_down) + '  /  上限 ' + mbps(st.max_down) ],
-				[ _('上行带宽'), mbps(st.up_cur) + (st.up_supported == 1 ? _('（支持提速）') : _('（不支持提速）')) ],
-				[ _('线路'), (st.province || '—') + ' / ' + (st.sp || '—') ],
-				[ _('拨号账号'), st.dial || '—' ],
-				[ _('最近提速'), fmtTime(st.last_up) ],
-				[ _('凭证'), tokenDesc(st) ],
-				[ _('状态更新'), fmtTime(st.ts) ]
-			];
-			if (st.msg) rows.push([ _('附加信息'), st.msg ]);
-			if (st.errno && st.errno != '0') rows.push([ _('errno'), st.errno ]);
+		/* ================= 状态卡 ================= */
+		var badge   = E('span', { 'class': 'label' }, _('读取中'));
+		var speed   = E('div', { 'style': 'font-size:22px;font-weight:600;line-height:1.3;margin:.15em 0 .35em' }, '—');
+		var metaBox = E('div', { 'class': 'cbi-section-descr', 'style': 'margin:0' }, '');
+		var hintBox = E('p', { 'class': 'cbi-section-descr', 'style': 'margin:.5em 0 0;color:#d9534f;display:none' }, '');
+		var toast   = E('div', { 'class': 'cbi-section-descr', 'style': 'min-height:1.2em;margin:.2em 0 0' }, '');
 
-			statusBody.innerHTML = '';
-			statusBody.appendChild(E('table', { 'class': 'table' },
-				rows.map(function (r) {
-					// 注意：LuCI 的 E(tag, attrs, child) 只接受**一个** child 参数，
-					// 多个子节点必须包成数组，否则第二个及以后的参数会被静默丢弃
-					// （曾因此整个值列都不渲染，页面看着像"没有状态"）。
-					return E('tr', { 'class': 'tr' }, [
-						E('td', { 'class': 'td', 'width': '30%' }, r[0]),
-						E('td', { 'class': 'td' }, r[1])
-					]);
-				})));
-		}
+		var btnUp   = E('button', {
+			'class': 'btn cbi-button cbi-button-apply',
+			'click': ui.createHandlerFn(this, function () { return act('run-once', _('立即提速')); })
+		}, _('立即提速'));
+		var btnDown = E('button', {
+			'class': 'btn cbi-button cbi-button-reset',
+			'click': ui.createHandlerFn(this, function () { return act('down', _('停止提速')); })
+		}, _('停止提速'));
 
 		function tokenDesc(st) {
-			if (!st.has_session) return _('未导入');
+			if (!st || !st.has_session) return _('未登录');
 			var ttl = parseInt(st.token_ttl, 10);
-			var left = (ttl > 0) ? _('剩余 %d 分钟').format(Math.round(ttl / 60)) : _('已过期');
-			if (ttl <= 0) return left + _('（请重新导入登录态）');
-			if (st.renew === 'refresh') return left + _('（到期前自动续期）');
-			if (st.renew === 'rotate') return left + _('（到期前自动轮换）');
+			if (!(ttl > 0)) return _('已过期（需重新登录）');
+			var left = (ttl >= 3600)
+				? _('剩余 %d 小时 %d 分').format(Math.floor(ttl / 3600), Math.round((ttl % 3600) / 60))
+				: _('剩余 %d 分钟').format(Math.max(1, Math.round(ttl / 60)));
+			if (st.renew === 'refresh' || st.renew === 'rotate') return left + _(' · 自动续期');
 			return left;
 		}
 
-		function refresh() {
-			return readState().then(function (st) { paint(st); });
+		function paint(st) {
+			var t = STATE_TEXT[(st && st.state) || 'unknown'] || STATE_TEXT['unknown'];
+			badge.className = 'label ' + t[1];
+			badge.textContent = t[0];
+
+			if (!st) {
+				speed.textContent = '—';
+				metaBox.textContent = _('暂无状态数据，服务可能未启动');
+				hintBox.style.display = 'none';
+				loginDetailsOpen(!hasCred, null);
+				return;
+			}
+
+			var cur = parseInt(st.cur_down, 10) || 0;
+			var max = parseInt(st.max_down, 10) || 0;
+			speed.textContent = (max > cur && max > 0)
+				? (mbps(cur) + '  →  ' + mbps(max))
+				: mbps(cur || max);
+
+			var logged = (st.has_session == 1 || st.has_session === '1');
+			var parts = [];
+			if (logged) {
+				parts.push(_('账号 %s').format(st.userid || '—'));
+				parts.push(tokenDesc(st));
+				if (st.last_up > 0) parts.push(_('最近提速 %s').format(fmtTime(st.last_up)));
+				metaBox.textContent = parts.join(' · ');
+			} else {
+				metaBox.textContent = _('尚未登录迅雷账号');
+			}
+
+			if (!logged) {
+				hintBox.textContent = _('在下方输入迅雷账号和密码即可开始提速。');
+				hintBox.style.display = '';
+			} else if (st.state === 'up_fail' || st.state === 'no_upgrade') {
+				hintBox.textContent = st.msg || _('提速未成功，请查看日志');
+				hintBox.style.display = '';
+			} else {
+				hintBox.style.display = 'none';
+			}
+
+			btnUp.style.display = logged && st.state !== 'running' && st.state !== 'up' ? '' : 'none';
+			btnDown.style.display = logged && (st.state === 'running' || st.state === 'up') ? '' : 'none';
+
+			loginDetailsOpen(!st.has_session, st.userid);
 		}
 
-		function doAction(cmd, label) {
-			actionMsg.textContent = _('正在执行：%s …').format(label);
+		function refresh() {
+			return readState().then(function (st) { paint(st); return st; });
+		}
+
+		function act(cmd, label) {
+			toast.textContent = _('正在执行：%s …').format(label);
 			return runKpn(cmd).then(function (r) {
-				actionMsg.textContent = label + '：' + (r.ok ? _('成功') : _('失败'));
-				ui.addNotification(null,
-					E('pre', { 'style': 'white-space:pre-wrap;margin:0' }, r.text || (r.ok ? _('完成') : _('无输出'))),
-					r.ok ? 'info' : 'warning');
+				toast.textContent = label + '：' + (r.ok ? _('完成') : _('失败'));
+				if (!r.ok)
+					ui.addNotification(null,
+						E('pre', { 'style': 'white-space:pre-wrap;margin:0' }, r.text || _('无输出')), 'warning');
 				return refresh();
 			});
 		}
 
-		var btnRow = E('div', { 'class': 'cbi-page-actions', 'style': 'text-align:left;margin:0 0 1em' }, [
-			E('button', {
-				'class': 'btn cbi-button cbi-button-action',
-				'click': ui.createHandlerFn(this, function () { return doAction('run-once', _('立即提速')); })
-			}, _('立即提速')),
-			E('button', {
-				'class': 'btn cbi-button cbi-button-reset',
-				'click': ui.createHandlerFn(this, function () { return doAction('down', _('恢复带宽')); })
-			}, _('恢复带宽')),
-			E('button', {
-				'class': 'btn cbi-button',
-				'click': ui.createHandlerFn(this, function () { return doAction('renew', _('续期凭证')); })
-			}, _('续期凭证')),
-			E('button', {
-				'class': 'btn cbi-button',
-				'click': ui.createHandlerFn(this, function () {
-					actionMsg.textContent = _('已刷新');
-					return refresh();
-				})
-			}, _('刷新状态'))
-		]);
-
 		var statusPanel = E('div', { 'class': 'cbi-section' }, [
-			E('h3', {}, _('运行状态')),
-			statusBody,
-			E('div', { 'style': 'margin-top:1em' }, btnRow),
-			actionMsg
+			E('h3', {}, [ _('运行状态'), ' ', badge ]),
+			speed,
+			metaBox,
+			hintBox,
+			E('div', { 'style': 'margin-top:.9em;display:flex;gap:.6em;flex-wrap:wrap' }, [ btnUp, btnDown ]),
+			toast
 		]);
 
-		/* ---------------- 凭证导入 ---------------- */
-		credArea = E('textarea', {
-			'class': 'cbi-input-textarea',
-			'style': 'width:100%;min-height:9em;font-family:monospace;font-size:12px',
-			'placeholder': "{\"access_token\":\"...\",\"refresh_token\":\"...\",\"user_id\":\"...\"}\n（或直接粘贴 cred.env 全文）"
+		/* ================= 登录卡 ================= */
+		var userIn = E('input', {
+			'class': 'cbi-input-text', 'type': 'text', 'autocomplete': 'username',
+			'placeholder': _('迅雷账号 / 手机号'), 'style': 'width:15em'
 		});
-		credArea.value = credText;
+		var passIn = E('input', {
+			'class': 'cbi-input-password', 'type': 'password', 'autocomplete': 'current-password',
+			'placeholder': _('密码'), 'style': 'width:15em'
+		});
+		var loginMsg = E('div', { 'class': 'cbi-section-descr', 'style': 'min-height:1.2em' }, '');
+		var loginSummary = E('summary', { 'style': 'cursor:pointer;font-weight:600' }, _('登录迅雷账号'));
+		var loginBody = E('div', { 'style': 'margin-top:.8em' }, [
+			E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:.6em;align-items:center' }, [
+				userIn, passIn,
+				E('button', {
+					'class': 'btn cbi-button cbi-button-apply',
+					'click': ui.createHandlerFn(this, function () { return doLogin(); })
+				}, _('登录'))
+			]),
+			loginMsg,
+			E('p', { 'class': 'cbi-section-descr', 'style': 'margin:.4em 0 0;opacity:.85' }, [
+				_('密码只用于本次登录：经内存（tmpfs）交给本机脚本，登录完成立即删除，不写入 flash。'),
+				isV1() ? E('span', {}, _(' 旧协议模式下此处不可用，请用下方「粘贴令牌」。')) : ''
+			])
+		]);
+		var loginDetails = E('details', { 'class': 'cbi-section' }, [ loginSummary, loginBody ]);
+
+		function loginDetailsOpen(open, userid) {
+			if (open) {
+				loginDetails.setAttribute('open', 'open');
+				loginSummary.textContent = _('登录迅雷账号');
+			} else {
+				loginDetails.removeAttribute('open');
+				loginSummary.textContent = _('已登录 %s · 重新登录').format(userid || '');
+			}
+		}
+
+		function doLogin() {
+			if (isV1()) {
+				loginMsg.textContent = _('旧协议模式不支持在此登录，请使用下方「粘贴令牌」。');
+				return Promise.resolve();
+			}
+			var u = (userIn.value || '').trim(), p = passIn.value || '';
+			if (!u) { loginMsg.textContent = _('请填写迅雷账号'); userIn.focus(); return Promise.resolve(); }
+			if (!p) { loginMsg.textContent = _('请填写密码'); passIn.focus(); return Promise.resolve(); }
+
+			loginMsg.textContent = _('正在登录…');
+			return fs.write(LOGIN_PW, p, 384).then(function () {
+				passIn.value = '';
+				return runKpn('login-password', [ u ]);
+			}).then(function (r) {
+				var kv = parseKV(r.text);
+				if (kv.STAGE === 'ok') {
+					loginMsg.textContent = _('登录成功，正在开启服务并提速…');
+					passIn.value = '';
+					uci.set('neokuainiao', 'main', 'enabled', '1');
+					return Promise.resolve()
+						.then(function () { return uci.save('neokuainiao'); })
+						.catch(function () {})
+						.then(function () { return fs.exec(INITD, [ 'restart' ]).catch(function () {}); })
+						.then(function () { return fs.exec(kpnBin(), [ 'run-once' ]).catch(function () {}); })
+						.then(function () {
+							return refresh().then(function () {
+								loginMsg.textContent = _('登录成功，提速已开启');
+							});
+						});
+				}
+				loginMsg.textContent = (kv.MSG || _('登录失败')) +
+					(kv.ERRORCODE ? _('（错误码 %s）').format(kv.ERRORCODE) : '');
+				return Promise.resolve();
+			}).catch(function (e) {
+				loginMsg.textContent = _('登录失败：') + (e.message || e);
+			});
+		}
+
+		passIn.addEventListener('keydown', function (ev) {
+			if (ev.key === 'Enter') { ev.preventDefault(); doLogin(); }
+		});
+
+		/* ================= 高级：粘贴令牌 ================= */
+		var credArea = E('textarea', {
+			'class': 'cbi-input-textarea',
+			'style': 'width:100%;min-height:7em;font-family:monospace;font-size:12px',
+			'placeholder': '{"access_token":"...","user_id":"..."}'
+		});
+		credArea.value = isV1() ? credText : '';
 
 		function saveCred() {
 			var txt = (credArea.value || '').trim();
-			if (!txt) {
-				ui.addNotification(null, E('p', {}, _('内容为空，未保存')), 'warning');
-				return Promise.resolve();
-			}
-			// 新协议凭证只需 KP_TOKEN（+ 可选 KP_REFRESH_TOKEN）；旧协议才需要 PEERID/devicesign
-			var isV1 = (uci.get('neokuainiao', 'main', 'proto') === 'v1');
-			var ok = isV1
+			if (!txt) { ui.addNotification(null, E('p', {}, _('内容为空')), 'warning'); return Promise.resolve(); }
+
+			var ok = isV1()
 				? (txt.indexOf('KP_USERID') >= 0 && txt.indexOf('KP_PEERID') >= 0)
 				: (txt.indexOf('KP_TOKEN') >= 0 || txt.indexOf('access_token') >= 0);
 			if (!ok) {
 				ui.addNotification(null, E('p', {},
-					isV1 ? _('内容缺少 KP_USERID 或 KP_PEERID，请粘贴完整的 cred.env 内容')
-					     : _('内容缺少 KP_TOKEN / access_token，请粘贴登录态导出结果')), 'error');
+					isV1() ? _('缺少 KP_USERID / KP_PEERID，请粘贴完整 cred.env')
+					       : _('缺少 access_token，请粘贴导出结果')), 'error');
 				return Promise.resolve();
 			}
-			// 粘贴 JSON（浏览器导出的登录态）时不能直接写 cred.env（那是 shell 变量格式），
-			// 必须走脚本 import-token 解析后再落盘，否则 source 失败、token 变空。
-			var asJson = (!isV1 && txt.charAt(0) === '{');
+
+			// 粘贴的是 JSON（浏览器导出的登录态）时必须走 import-token 解析，
+			// 直接写 cred.env 会因不是 shell 变量格式导致 source 失败、token 变空。
+			var asJson = (!isV1() && txt.charAt(0) === '{');
 			if (asJson) {
-				return fs.exec(kpnBin(), [ 'import-token', txt ]).then(function (res) {
-					var txtOut = ((res.stdout || '') + (res.stderr || '')).trim();
-					ui.addNotification(null, E('pre', { 'style': 'white-space:pre-wrap;margin:0' }, txtOut || _('已导入')),
-						res.code === 0 ? 'info' : 'warning');
-					if (res.code === 0) {
-						// 导入成功即自动开启服务并跑一轮
-						uci.set('neokuainiao', 'main', 'enabled', '1');
-						return uci.save().then(function () {
-							return fs.exec('/etc/init.d/neokuainiao', [ 'restart' ]).catch(function () {});
-						}).then(function () { return refresh(); });
-					}
-					return refresh();
-				}).catch(function (e) {
-					ui.addNotification(null, E('p', {}, _('导入失败：') + (e.message || e)), 'error');
+				return runKpn('import-token', [ txt ]).then(function (r) {
+					ui.addNotification(null,
+						E('pre', { 'style': 'white-space:pre-wrap;margin:0' }, r.text), r.ok ? 'info' : 'warning');
+					if (!r.ok) return;
+					uci.set('neokuainiao', 'main', 'enabled', '1');
+					return Promise.resolve()
+						.then(function () { return uci.save('neokuainiao'); })
+						.catch(function () {})
+						.then(function () { return fs.exec(INITD, [ 'restart' ]).catch(function () {}); })
+						.then(function () { return refresh(); });
 				});
 			}
 			return fs.write(CRED_PATH, txt + '\n', 384).then(function () {
-				ui.addNotification(null, E('p', {}, _('凭证已保存（权限 600）')), 'info');
+				ui.addNotification(null, E('p', {}, _('凭证已保存')), 'info');
 				return runKpn('renew').then(function (r) {
-					ui.addNotification(null,
-						E('pre', { 'style': 'white-space:pre-wrap;margin:0' }, r.text || ''),
-						r.ok ? 'info' : 'warning');
+					if (!r.ok && r.text)
+						ui.addNotification(null,
+							E('pre', { 'style': 'white-space:pre-wrap;margin:0' }, r.text), 'warning');
 					return refresh();
 				});
 			}).catch(function (e) {
@@ -235,242 +309,67 @@ return view.extend({
 			});
 		}
 
-	var credPanel = E('div', { 'class': 'cbi-section' }, [
-		E('h3', {}, _('凭证导入（备用方式）')),
-		E('p', { 'class': 'cbi-section-descr' }, [
-			_('v1.3 新协议用 OAuth2 凭证：在电脑浏览器打开官方提速页登录，跑一次仓库里的 docs/export-token-console.js，把输出的那一行 JSON 粘到这里。'),
-			E('br'),
-			E('code', {}, 'https://vip.xunlei.com/pages/2023/broadband-speed/m/'),
-			E('br'),
-			_('导入后不需要再管 2 小时有效期：access_token 到期前 1 小时，路由器会用当前凭证换取授权码再换一张新凭证（官方前端的同一套授权码流程），自动滚下去。'),
-			E('br'),
-			_('提示：access_token 等同登录授权，请勿截图或转发；导入后文件权限自动设为 600。')
-		]),
-			credArea,
-			E('div', { 'style': 'margin-top:.8em' },
-				E('button', {
-					'class': 'btn cbi-button cbi-button-apply',
-					'click': ui.createHandlerFn(this, saveCred)
-				}, _('保存凭证并续期')))
-		]);
-
-		/* ---------------- 账号密码 + 图形验证码登录 ---------------- */
-		var lgnUser = E('input', {
-			'class': 'cbi-input-text', 'type': 'text', 'autocomplete': 'off',
-			'placeholder': _('迅雷账号 / 手机号'), 'style': 'width:14em'
-		});
-		var lgnPass = E('input', {
-			'class': 'cbi-input-password', 'type': 'password', 'autocomplete': 'off',
-			'placeholder': _('迅雷密码'), 'style': 'width:14em'
-		});
-		var lgnCap = E('input', {
-			'class': 'cbi-input-text', 'type': 'text', 'autocomplete': 'off',
-			'maxlength': '6', 'placeholder': _('验证码'),
-			'style': 'width:8em;font-family:monospace;letter-spacing:2px;text-transform:uppercase'
-		});
-		var lgnImg = E('img', {
-			'alt': _('验证码'),
-			'style': 'display:none;max-width:280px;background:#fff;border:1px solid #bbb;padding:2px'
-		});
-		var lgnMsg = E('div', { 'class': 'cbi-section-descr', 'style': 'min-height:1.4em' }, '');
-
-		var capRow = E('div', { 'style': 'display:none;margin-top:.9em' }, [
-			lgnImg,
-			E('div', { 'style': 'margin-top:.6em' }, [
-				lgnCap, ' ',
-				E('button', {
-					'class': 'btn cbi-button cbi-button-apply',
-					'click': ui.createHandlerFn(this, function () { return doSubmitCode(); })
-				}, _('提交验证码')), ' ',
-				E('button', {
-					'class': 'btn cbi-button',
-					'click': ui.createHandlerFn(this, function () { return doRefreshCode(); })
-				}, _('换一张'))
-			])
-		]);
-
-		function showCaptcha(kv) {
-			if (!kv.IMAGE_B64) {
-				lgnMsg.textContent = _('未取得验证码图片');
-				return;
-			}
-			lgnImg.src = 'data:image/jpeg;base64,' + kv.IMAGE_B64;
-			lgnImg.style.display = '';
-			capRow.style.display = '';
-			lgnMsg.textContent = _('验证码已就绪（%s 字节），请输入图片中的字符').format(kv.IMAGE_BYTES || '?');
-			lgnCap.value = '';
-			try { lgnCap.focus(); } catch (e) {}
-		}
-
-		function hideCaptcha() {
-			capRow.style.display = 'none';
-			lgnImg.style.display = 'none';
-			lgnImg.removeAttribute('src');
-		}
-
-		function handleLoginKV(kv) {
-			if (kv.STAGE === 'captcha') { showCaptcha(kv); return Promise.resolve(); }
-
-			if (kv.STAGE === 'ok') {
-				hideCaptcha();
-				lgnPass.value = '';
-				lgnMsg.textContent = _('登录成功 userID=%s，凭证已写入').format(kv.USERID || '?');
-				ui.addNotification(null,
-					E('p', {}, _('登录成功，凭证已保存。正在开启服务并立即提速…')), 'info');
-				// uci.set() 是同步方法（返回 undefined），不能接 .then()；
-				// 否则登录成功后抛出 "Cannot read properties of undefined (reading 'then')"，
-				// 导致 save/apply/restart/run-once 全不执行。先同步设值，再起 Promise 链。
-				uci.set('neokuainiao', 'main', 'enabled', '1');
-				return Promise.resolve()
-					.then(function () { return uci.save('neokuainiao'); })
-					.then(function () { return uci.apply(); })
-					.catch(function () {})
-					.then(function () { return fs.exec(INITD, [ 'restart' ]).catch(function () {}); })
-					.then(function () { return fs.exec(kpnBin(), [ 'run-once' ]).catch(function () {}); })
-					.then(function () { return refresh(); });
-			}
-
-			lgnMsg.textContent = (kv.MSG || _('登录失败')) +
-				(kv.ERRORCODE ? '（errorCode=' + kv.ERRORCODE + '）' : '');
-			if (kv.MSG)
-				ui.addNotification(null, E('p', {}, kv.MSG), 'warning');
-			return Promise.resolve();
-		}
-
-		function doPrepareLogin() {
-			var u = (lgnUser.value || '').trim(), p = lgnPass.value || '';
-			if (!u) { ui.addNotification(null, E('p', {}, _('请填写迅雷账号')), 'warning'); return Promise.resolve(); }
-			if (!p) { ui.addNotification(null, E('p', {}, _('请填写迅雷密码')), 'warning'); return Promise.resolve(); }
-			lgnMsg.textContent = _('正在登录并获取验证码…');
-			hideCaptcha();
-			return fs.write(LOGIN_PW, p, 384).then(function () {
-				return fs.exec(kpnBin(), [ 'login-prepare', u ]);
-			}).then(function (res) {
-				var kv = parseKV(res.stdout);
-				if (!kv.STAGE) {
-					lgnMsg.textContent = (res.stderr || _('脚本无输出')).trim();
-					return;
-				}
-				if (kv.STAGE === 'captcha') lgnPass.value = '';
-				return handleLoginKV(kv);
-			}).catch(function (e) {
-				lgnMsg.textContent = _('请求失败：') + (e.message || e);
-			});
-		}
-
-		function doSubmitCode() {
-			var c = (lgnCap.value || '').replace(/\s+/g, '');
-			if (!c) { ui.addNotification(null, E('p', {}, _('请填写验证码')), 'warning'); return Promise.resolve(); }
-			lgnMsg.textContent = _('正在校验验证码…');
-			return fs.exec(kpnBin(), [ 'login-submit', c ]).then(function (res) {
-				var kv = parseKV(res.stdout);
-				if (!kv.STAGE) {
-					lgnMsg.textContent = (res.stderr || _('脚本无输出')).trim();
-					return;
-				}
-				return handleLoginKV(kv);
-			}).catch(function (e) {
-				lgnMsg.textContent = _('请求失败：') + (e.message || e);
-			});
-		}
-
-		function doRefreshCode() {
-			lgnMsg.textContent = _('正在换一张…');
-			return fs.exec(kpnBin(), [ 'login-refresh' ]).then(function (res) {
-				var kv = parseKV(res.stdout);
-				if (kv.STAGE === 'captcha') return handleLoginKV(kv);
-				lgnMsg.textContent = (kv.MSG || res.stderr || _('换图失败'));
-			}).catch(function (e) {
-				lgnMsg.textContent = _('请求失败：') + (e.message || e);
-			});
-		}
-
-		lgnCap.addEventListener('keydown', function (ev) {
-			if (ev.key === 'Enter') { ev.preventDefault(); doSubmitCode(); }
-		});
-		lgnPass.addEventListener('keydown', function (ev) {
-			if (ev.key === 'Enter') { ev.preventDefault(); doPrepareLogin(); }
-		});
-
-		var loginPanel = E('div', { 'class': 'cbi-section' }, [
-			E('h3', {}, _('账号密码登录（可直接在这里输验证码）')),
+		var advPanel = E('details', { 'class': 'cbi-section' }, [
+			E('summary', { 'style': 'cursor:pointer;font-weight:600' }, _('高级：粘贴令牌导入')),
 			E('p', { 'class': 'cbi-section-descr' }, [
-				_('在这台路由器上完成登录：先提交账号密码，服务端要求图形验证码时下方会显示图片，输入 4 个字符即可。'),
-				E('br'),
-				_('登录成功后只保存 loginKey / userID / peerID / devicesign，日常靠 loginKey 静默续期，不再需要密码和验证码。')
+				_('浏览器打开 '),
+				E('code', {}, 'vip.xunlei.com/pages/2023/broadband-speed/m/'),
+				_(' 登录后，在控制台运行仓库里的 '),
+				E('code', {}, 'docs/export-token-console.js'),
+				_('，把输出的 JSON 粘到这里。导入一次即可长期有效（到期前自动轮换），只有令牌彻底过期才需要重来。')
 			]),
-			E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:.6em;align-items:center' }, [
-				lgnUser, lgnPass,
+			credArea,
+			E('div', { 'style': 'margin-top:.6em' },
 				E('button', {
 					'class': 'btn cbi-button cbi-button-action',
-					'click': ui.createHandlerFn(this, function () { return doPrepareLogin(); })
-				}, _('获取验证码'))
-			]),
-			capRow,
-			lgnMsg,
-			E('p', { 'class': 'cbi-section-descr', 'style': 'margin-top:.6em;opacity:.8' }, [
-				_('安全说明：密码只经内存（tmpfs）传给本机脚本，登录成功、取消或 10 分钟超时后立即删除，不写入 flash、不写入配置备份。'),
-				E('br'),
-				_('如果密码含特殊字符仍报 errorCode=3，请确认输入法没有把 ! ( * 打成全角符号。')
-			])
+					'click': ui.createHandlerFn(this, saveCred)
+				}, _('保存')))
 		]);
 
-		/* ---------------- 设置表单 ---------------- */
-	var m = new form.Map('neokuainiao', _('迅雷快鸟提速'),
-		_('导入凭证后开启服务：路由器定时查询提速状态 → 需要时重新下发 open → access_token 到期前自动轮换续期。新协议没有心跳接口，保持提速靠「定时重连」。'));
+		/* ================= 设置 ================= */
+		var m = new form.Map('neokuainiao', _('服务设置'),
+			_('开启后由路由器常驻维护：定时检查提速状态，掉速或换 IP 时自动重新下发；宽带账号的令牌到期前自动续期。'));
 
 		var s = m.section(form.NamedSection, 'main', 'neokuainiao', _('基本设置'));
 		s.anonymous = true;
 
-		var o = s.option(form.Flag, 'enabled', _('启用'),
-			_('开启后由 procd 托管常驻，开机自启。'));
+		var o = s.option(form.Flag, 'enabled', _('启用服务'), _('开启后开机自启，并每小时检查一次提速状态。'));
 		o.rmempty = false;
 
-	o = s.option(form.Value, 'interval', _('轮询间隔（秒）'),
-		_('两轮处理（查状态 → 按需提速）之间的等待时间。服务端把提速/心跳视为同类「点击」请求、最小间隔约 120 秒：提完速的当轮会自动跳过心跳，点击窗口内也只保活不点击；掉速（513/824）按 130 秒快速重提，2204 瞬时错误按下面的间隔重试，其他失败按 300 秒重试。建议 300~900。'));
-	o.datatype = 'range(120,3600)';
-	o.placeholder = '300';
-	o.rmempty = false;
+		o = s.option(form.Value, 'interval', _('检查间隔（秒）'), _('多久检查一次状态，建议 300~900。'));
+		o.datatype = 'range(60,3600)';
+		o.placeholder = '300';
+		o.rmempty = false;
 
-	o = s.option(form.Value, 'fail_retry', _('2204 重试间隔（秒）'),
-		_('遇到「启用提速失败#」(errno=2204) 时等待多久再重提，默认 130 秒（服务端点击窗口下限）；1.2.2 及以前固定 300 秒，连续失败时会拖到半小时。填 0 可回到旧的 300 秒行为；低于 130 会自动抬到 130，避免撞 711 限流。'));
-	o.datatype = 'range(0,3600)';
-	o.placeholder = '130';
-	o.rmempty = true;
+		/* 以下三项仅旧协议使用，默认隐藏 */
+		if (isV1()) {
+			o = s.option(form.Value, 'fail_retry', _('失败重试间隔（秒）'), _('旧协议专用，默认 130。'));
+			o.datatype = 'range(0,3600)'; o.placeholder = '130'; o.rmempty = true;
 
-	o = s.option(form.Value, 'heal_after', _('连续 2204 清理阈值'),
-		_('连续几次 2204 后主动清理提速通道并用 loginKey 静默续期 sessionID，默认 2；填 0 关闭。仅当本轮明确收到过掉速（513/824）、确认通道已被服务端关闭时才下发 recover，避免误关正在提速的通道。'));
-	o.datatype = 'range(0,20)';
-	o.placeholder = '2';
-	o.rmempty = true;
+			o = s.option(form.Value, 'heal_after', _('连续失败清理阈值'), _('旧协议专用，默认 2，填 0 关闭。'));
+			o.datatype = 'range(0,20)'; o.placeholder = '2'; o.rmempty = true;
 
-	o = s.option(form.Value, 'iface', _('出口接口（可选）'),
-			_('多 WAN / 旁路由场景填写 WAN 接口名（如 pppoe-wan），确保请求从宽带出口发出；只有 curl 可用时才生效。'));
-		o.placeholder = 'pppoe-wan';
-		o.rmempty = true;
+			o = s.option(form.Value, 'iface', _('出口接口'), _('旧协议专用，如 pppoe-wan。'));
+			o.placeholder = 'pppoe-wan'; o.rmempty = true;
+		}
 
 		var map = m;
 		map.handleSaveApply = ui.createHandlerFn(this, function () {
 			return map.save().then(function () {
 				return fs.exec(INITD, [ 'restart' ]).catch(function () {});
 			}).then(function () {
-				ui.addNotification(null, E('p', {}, _('配置已保存，服务已重启')), 'info');
+				ui.addNotification(null, E('p', {}, _('已保存并重启服务')), 'info');
 				return refresh();
 			}).catch(function (e) {
 				ui.addNotification(null, E('p', {}, _('保存失败：') + (e.message || e)), 'error');
 			});
 		});
 
-		/* ---------------- 轮询 ---------------- */
 		poll.add(function () { return refresh(); }, 10);
 		poll.start();
 
 		return map.render().then(function (node) {
-			// 新协议没有账号密码登录入口（OAuth2 由浏览器完成），v2 下不渲染登录区
-			var isV1Proto = (uci.get('neokuainiao', 'main', 'proto') === 'v1');
-			return E('div', {}, isV1Proto
-				? [ statusPanel, loginPanel, credPanel, node ]
-				: [ statusPanel, credPanel, node ]);
+			return E('div', {}, [ statusPanel, loginDetails, node, advPanel ]);
 		}).then(function (node) {
 			return refresh().then(function () { return node; });
 		});

@@ -5,7 +5,8 @@
 - **仓库**：[github.com/xiaodandaodao/luci-app-NeoKuaiNiao](https://github.com/xiaodandaodao/luci-app-NeoKuaiNiao)
 - **License**：MIT
 - **维护者**：xiaodandaodao
-- **当前版本**：1.3.2-1（QWRT / OpenWrt 21.02+ 实装验证，`PKGARCH:=all` 纯脚本包）
+- **当前版本**：1.3.3-1（QWRT / OpenWrt 21.02+ 实装验证，`PKGARCH:=all` 纯脚本包）
+  - **1.3.3：页面内账号密码登录 + 界面精简。** 首次使用**不再需要跑控制台脚本**：在 LuCI 里填迅雷账号和密码即可。做法照抄官方登录页的两步——① `POST /v1/shield/captcha/init`（`action=POST:/v1/auth/signin`，`meta.username` 绑定账号）拿静默盾令牌 `captcha_token`（300s，**不需要用户识别图片**）；② `POST /v1/auth/signin`（`client_id` + `username` + `password` + `captcha_token`）换回 `access_token`，随即写入 `cred.env`，之后由 1.3.2 的自轮换接管。密码只走 tmpfs（`/var/run/neokuainiao/login.pw`，0600）并在请求后立即删除，请求体经 stdin 传递，`ps` 看不到。错误码已映射：`4022` 账号或密码错误、`4001/4002` 验证令牌被拒、`4021` 需要短信验证（此时改用粘贴令牌）。界面同时精简：状态只留「状态 / 带宽 / 账号 / 凭证」，去掉心跳、拨号账号、errno、刷新等无用项；「立即提速 / 停止提速」按状态自动切换；设置项只留「启用」「检查间隔」，旧协议专属参数在 `proto=v1` 时才出现。
   - **1.3.2：改为「授权码自轮换」续期（真正可用）。** 实测官方网页端是**公开客户端**：localStorage 里只有 `access_token` / `expires_at` / `expires_in` / `sub` / `user_id`，**不存在 refresh_token**（任意键名都没有），所以 1.3.1 的 refresh 路线在真实环境永远拿不到凭证。官方前端唯一的重授权手段是 OAuth2 授权码流程，1.3.2 照抄它：① `POST /v1/user/authorize`（`Authorization: Bearer <当前 token>`，带 `code_challenge`/S256）拿到 `code`（120s 有效）；② `POST /v1/auth/token`（`grant_type=authorization_code` + `code_verifier`）换一张新的 `access_token`（`exp` 重新 +7200s）。**只要在过期前滚动，就能一直续下去**，无需 refresh_token、无需人工导出、无需 sessionid。实测：19:22 用 18:40 那张 token 换出 19:22→21:22 的新 token。另一个探明的死路：`/v1/auth/signin/token`（sessionid → token）服务端强制要求 `client_secret`，公开客户端没有；设备码授权页 `/__/auth/device/` 已 404。
   - **1.3.1：access_token 自动续期（refresh_token 路线，本客户端不发放，仅作备用）。** 新协议的 `access_token` 是 JWT，`exp - iat = 7200s`（2 小时）；过期后 `check_status` 退化为 `ret=16`，daemon 既判断不了状态也下发不了 `open`，IP 变动（家用宽带 2–5 天变一次）时就再也提不回来。1.3.1 用 OAuth2 `refresh_token` 走 `POST https://xluser-ssl.xunlei.com/v1/auth/token`（`grant_type=refresh_token`，实测**不需要 client_secret**）在到期前 10 分钟静默换新，并把 rotation 后的新 `refresh_token` 写回 `cred.env`；`v1/open`/`v1/close` 收到 `ret=16` 时也会自动续期并重试一次。失败按 30 分钟退避，避免触发风控。**只要导入时带上 `refresh_token`，就不再有 2 小时人工导出这回事。**
   - **1.3.0：迁移官方新协议 `speedup.xunlei.com`（OAuth2 Bearer）。** 旧协议 `api.portal.swjsq.vip.xunlei.com:81` 的 `/v2/upgrade` 在官方新通道与插件旧通道交替时返回 `errno=805`（proxy failed to communicate with js net server#），表现为「显示提速但速度上不去」。新协议与官方走同一通道，消除互斥。守护进程改为查 `v2/check_status` 的 `is_speedup`（`v1` 在用户主动关闭时返回 `ret=5`、`speed_open` 在 `v2` 下恒 false，都不可用于判断），按整点会话自动续期，下发用 `POST v1/open`、关闭用 `POST v1/close`。
@@ -16,11 +17,12 @@
   - 1.2.3：`errno=2204` 从固定 300 秒退避改为 130 秒快速重提；连续 2 次时主动清理通道并静默续期 sessionID，目标是缩短实测最长 32 分钟的无提速空窗（实际效果需前后对比，见下文）。可在设置页关闭，回到 1.2.2 行为。
 - **依赖**：`luci-base` `rpcd` `uclient-fetch` `openssl-util`；不硬绑 curl
 
-1. **页面内直接登录**（推荐）：在 LuCI 里输账号密码，服务端要求图形验证码时页面显示图片，输 4 个字符即可完成登录；
-2. **凭证导入**：在电脑上跑 `kp-login.sh` 拿到 `loginKey`，把内容粘进页面。
+1. **页面内账号密码登录**（推荐，1.3.3 起）：在 LuCI 里输迅雷账号和密码，点「登录」即可，无需任何脚本；
+2. **粘贴令牌**（备用）：在电脑浏览器打开官方提速页登录，跑 `docs/export-token-console.js`，把 JSON 粘进「高级」。
+3. **命令行导入**：`neokuainiao import-token '<json>'`。
 
-两种方式最终都只保存 `loginKey` / `userID` / `peerID` / `devicesign`，日常靠 `/loginkey` 静默续期，
-不再需要密码与验证码。**密码只经内存（tmpfs），登录成功/取消/10 分钟超时立即删除，不写 flash。**
+登录成功后只保存 `access_token` / `user_id`，日常靠授权码自轮换续期，不再需要密码。
+**密码只经内存（tmpfs），登录请求发出后立即删除，不写 flash。**
 
 > 前提：你本人已购买快鸟 / 超级会员权益，且该线路官方客户端可提速。
 > 本项目**不提供也不得用于**绕过付费权益、共享账号或免会员提速。
