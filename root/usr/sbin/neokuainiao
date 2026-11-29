@@ -1,3 +1,7 @@
 #!/bin/sh
-# 命令行入口，等价于 kpn.sh
-exec /usr/libexec/neokuainiao/kpn.sh "$@"
+# 命令行入口：默认新协议 kpn2.sh；uci set neokuainiao.main.proto=v1 可回退旧协议
+PROTO=$(uci -q get neokuainiao.main.proto 2>/dev/null)
+if [ "$PROTO" = "v1" ]; then
+	exec /usr/libexec/neokuainiao/kpn.sh "$@"
+fi
+exec /usr/libexec/neokuainiao/kpn2.sh "$@"

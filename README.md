@@ -5,7 +5,12 @@
 - **仓库**：[github.com/xiaodandaodao/luci-app-NeoKuaiNiao](https://github.com/xiaodandaodao/luci-app-NeoKuaiNiao)
 - **License**：MIT
 - **维护者**：xiaodandaodao
-- **当前版本**：1.2.3（QWRT / OpenWrt 21.02+ 实装验证，`PKGARCH:=all` 纯脚本包）
+- **当前版本**：1.3.0-1（QWRT / OpenWrt 21.02+ 实装验证，`PKGARCH:=all` 纯脚本包）
+  - **1.3.0：迁移官方新协议 `speedup.xunlei.com`（OAuth2 Bearer）。** 旧协议 `api.portal.swjsq.vip.xunlei.com:81` 的 `/v2/upgrade` 在官方新通道与插件旧通道交替时返回 `errno=805`（proxy failed to communicate with js net server#），表现为「显示提速但速度上不去」。新协议与官方走同一通道，消除互斥。守护进程改为查 `v1/check_status` 的 `speed_open`（准确开关），按整点会话自动续期，下发用 `POST v1/open`、关闭用 `POST v1/close`。
+    - **凭证变更**：需从官方提速页登录态导出 `access_token`（浏览器控制台脚本见仓库 docs），用 `neokuainiao import-token '<json>'` 或 `token-set '<token>'` 导入。token 约 2 小时有效，过期用 `import-token` 重新导入；`check_status` 可按源 IP 反查，token 过期不立即掉速。
+    - **回退**：`uci set neokuainiao.main.proto=v1 && uci commit neokuainiao` 可切回旧协议 `kpn.sh`（旧脚本仍随包发布）；删除该选项或设为 `v2` 回到新协议。
+    - 依赖改为 `curl` + `ca-certificates`（新协议全走 HTTPS）。旧协议相关代码完整保留以便回退。
+  - 1.2.3-3：实验性地在 `upgrade` / `keepalive` / `recover` 请求中剥除服务端 `dial_account` 开头的 `2-`，本地状态仍保留服务端原值。依据是官方客户端页面显示的宽带账号不带此前缀；接口字段本身的前缀定义未找到官方说明。若请求仍失败，应恢复前一版。
   - 1.2.3：`errno=2204` 从固定 300 秒退避改为 130 秒快速重提；连续 2 次时主动清理通道并静默续期 sessionID，目标是缩短实测最长 32 分钟的无提速空窗（实际效果需前后对比，见下文）。可在设置页关闭，回到 1.2.2 行为。
 - **依赖**：`luci-base` `rpcd` `uclient-fetch` `openssl-util`；不硬绑 curl
 
@@ -101,7 +106,7 @@
 
 ```bash
 # 装包（QWRT 是 opkg；dropbear 无 sftp，别用 scp，走管道）
-cat luci-app-NeoKuaiNiao/dist/luci-app-neokuainiao_1.2.3-2_all.ipk \
+cat luci-app-NeoKuaiNiao/dist/luci-app-neokuainiao_1.2.3-3_all.ipk \
   | ssh root@192.168.1.1 'cat > /tmp/kpn.ipk'
 ssh root@192.168.1.1 'opkg install /tmp/kpn.ipk'
 ```
@@ -128,7 +133,7 @@ gzip 魔数、成员名与顺序、`debian-binary` 内容、以及 postinst/prer
 自检方法：
 
 ```bash
-file dist/luci-app-neokuainiao_1.2.3-2_all.ipk   # 应显示 gzip compressed data
+file dist/luci-app-neokuainiao_1.2.3-3_all.ipk   # 应显示 gzip compressed data
 tar tzf dist/luci-app-neokuainiao_1.1.9-1_all.ipk
 #   ./debian-binary
 #   ./data.tar.gz
@@ -138,7 +143,7 @@ tar tzf dist/luci-app-neokuainiao_1.1.9-1_all.ipk
 若仍要绕开 opkg，可用随包附送的负载包安装（不写 opkg 数据库，卸载需手工删文件）：
 
 ```bash
-cat luci-app-NeoKuaiNiao/dist/luci-app-neokuainiao-payload_1.2.3-2.tar.gz \
+cat luci-app-NeoKuaiNiao/dist/luci-app-neokuainiao-payload_1.2.3-3.tar.gz \
   | ssh root@192.168.1.1 'cat > /tmp/kpn.tar.gz'
 ssh root@192.168.1.1 'tar xzf /tmp/kpn.tar.gz -C / \
   && /etc/init.d/neokuainiao enable \

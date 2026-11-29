@@ -93,6 +93,18 @@ do_run_once
 echo "RC=$?"
 """
 
+DIAL_ACCOUNT_MOCKS = r"""
+_get() { printf 'URL=%s\n' "$1" >&2; printf '{"errno":0}'; }
+_vraw() { :; }
+_jget() { case "$1" in errno) printf '0' ;; message) printf '' ;; esac; }
+KP_PORTAL_IP='192.0.2.1'; KP_PORTAL_API_PORT='12180'
+KP_PEERID='peer'; KP_USERID='user'; KP_SESSION='session'
+APP_VER='1.0'; OS_FIELD='android-test'
+KP_DIAL="${MOCK_DIAL:-2-051200000000}"
+_do_upgrade
+_do_keepalive
+"""
+
 PASSED = 0
 FAILED = []
 
@@ -179,7 +191,17 @@ def main():
     p = run_sh(stub, HEAL_MOCKS, {"CLOSED": "1", "RENEW_FAIL": "1"})
     check("续期失败时 errno 不被污染成 718", "ERRNO=2204" in p.stdout, p.stdout.strip())
 
-    print("\n[C] do_run_once 退出码")
+    print("\n[C] 请求账号格式")
+    for dial, want, label in [
+        ("2-051200000000", "dial_account=051200000000", "2- 前缀仅在请求中剥除"),
+        ("051200000000", "dial_account=051200000000", "无前缀账号保持不变"),
+    ]:
+        p = run_sh(stub, DIAL_ACCOUNT_MOCKS, {"MOCK_DIAL": dial})
+        urls = [ln for ln in p.stderr.splitlines() if ln.startswith("URL=")]
+        ok = p.returncode == 0 and len(urls) == 2 and all(want in ln for ln in urls)
+        check(label, ok, "out=%s stderr=%s" % (p.stdout.strip().replace("\n", " | "), p.stderr.strip()))
+
+    print("\n[D] do_run_once 退出码")
     cases = [
         ("upgrade 2204 -> 4", {"MOCK_ERRNO": "2204"}, "RC=4", "STATE: up_fail"),
         ("upgrade 513 -> 3", {"MOCK_ERRNO": "513"}, "RC=3", "STATE: keepalive_fail"),

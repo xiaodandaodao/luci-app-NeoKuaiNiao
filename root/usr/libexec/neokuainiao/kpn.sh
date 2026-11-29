@@ -335,10 +335,20 @@ _query_bandwidth() {
 # **不要用 `e=$(_do_upgrade)` 捕获**：`$()` 会 fork 子 shell，函数内对全局变量的
 # 赋值全部丢在子 shell 里，父进程读到的 ERRNO 还是旧值——曾因此把 errno=711
 # 的限流误判成"已提速"，LAST_UP 也永远更新不了。
+# 服务端 bandwidth 当前返回的江苏电信 dial_account 带有 `2-`，
+# 官方客户端页面显示的是去掉该前缀的宽带账号。请求参数按官方页面格式传递，
+# 但不改变本地原始值，便于状态展示和后续诊断。
+_request_dial_account() {
+  case "${KP_DIAL:-}" in
+    2-*) printf '%s' "${KP_DIAL#2-}" ;;
+    *)   printf '%s' "${KP_DIAL:-}" ;;
+  esac
+}
+
 _do_upgrade() {
   local ts; ts="$(date +%s)000"
-  local r
-  r=$(_get "http://${KP_PORTAL_IP}:${KP_PORTAL_API_PORT}/v2/upgrade?peerid=${KP_PEERID}&userid=${KP_USERID}&sessionid=${KP_SESSION}&user_type=1&client_type=android-swjsq-${APP_VER}&time_and=${ts}&client_version=androidswjsq-${APP_VER}&os=${OS_FIELD}&dial_account=${KP_DIAL}")
+  local r dial; dial=$(_request_dial_account)
+  r=$(_get "http://${KP_PORTAL_IP}:${KP_PORTAL_API_PORT}/v2/upgrade?peerid=${KP_PEERID}&userid=${KP_USERID}&sessionid=${KP_SESSION}&user_type=1&client_type=android-swjsq-${APP_VER}&time_and=${ts}&client_version=androidswjsq-${APP_VER}&os=${OS_FIELD}&dial_account=${dial}")
   _vraw "$r"
   local e; e=$(_jget errno "$r")
   ERRNO="$e"; MSG=$(_jget message "$r")
@@ -352,8 +362,8 @@ _do_upgrade() {
 # 心跳：同样只用全局 ERRNO / MSG，不用 $() 捕获
 _do_keepalive() {
   local ts; ts="$(date +%s)000"
-  local r
-  r=$(_get "http://${KP_PORTAL_IP}:${KP_PORTAL_API_PORT}/v2/keepalive?peerid=${KP_PEERID}&userid=${KP_USERID}&sessionid=${KP_SESSION}&client_type=android-swjsq-${APP_VER}&time_and=${ts}&client_version=androidswjsq-${APP_VER}&os=${OS_FIELD}&dial_account=${KP_DIAL}")
+  local r dial; dial=$(_request_dial_account)
+  r=$(_get "http://${KP_PORTAL_IP}:${KP_PORTAL_API_PORT}/v2/keepalive?peerid=${KP_PEERID}&userid=${KP_USERID}&sessionid=${KP_SESSION}&client_type=android-swjsq-${APP_VER}&time_and=${ts}&client_version=androidswjsq-${APP_VER}&os=${OS_FIELD}&dial_account=${dial}")
   _vraw "$r"
   local e; e=$(_jget errno "$r")
   ERRNO="$e"; MSG=$(_jget message "$r")
@@ -363,7 +373,8 @@ _do_keepalive() {
 
 _do_recover() {
   local ts; ts="$(date +%s)000"
-  _get "http://${KP_PORTAL_IP}:${KP_PORTAL_API_PORT}/v2/recover?peerid=${KP_PEERID}&userid=${KP_USERID}&sessionid=${KP_SESSION}&client_type=android-swjsq-${APP_VER}&time_and=${ts}&client_version=androidswjsq-${APP_VER}&os=${OS_FIELD}&dial_account=${KP_DIAL}" >/dev/null 2>&1
+  local dial; dial=$(_request_dial_account)
+  _get "http://${KP_PORTAL_IP}:${KP_PORTAL_API_PORT}/v2/recover?peerid=${KP_PEERID}&userid=${KP_USERID}&sessionid=${KP_SESSION}&client_type=android-swjsq-${APP_VER}&time_and=${ts}&client_version=androidswjsq-${APP_VER}&os=${OS_FIELD}&dial_account=${dial}" >/dev/null 2>&1
 }
 
 # 用 loginKey 续期 sessionID（不碰密码/验证码）

@@ -1,12 +1,22 @@
 #!/bin/sh /etc/rc.common
-# NeoKuaiNiao 服务托管：procd 常驻 kpn.sh daemon
+# NeoKuaiNiao 服务托管：procd 常驻守护
+# 默认走新协议 kpn2.sh（speedup.xunlei.com）。
+# 预留回退：uci set neokuainiao.main.proto=v1 可切回旧协议 kpn.sh。
 START=99
 STOP=10
 USE_PROCD=1
 
+KPN_BIN=/usr/libexec/neokuainiao/kpn2.sh
+_neokuainiao_bin() {
+	local proto
+	proto=$(uci -q get neokuainiao.main.proto 2>/dev/null)
+	[ "$proto" = "v1" ] && KPN_BIN=/usr/libexec/neokuainiao/kpn.sh
+	printf '%s' "$KPN_BIN"
+}
+
 start_service() {
 	procd_open_instance
-	procd_set_param command /usr/libexec/neokuainiao/kpn.sh daemon
+	procd_set_param command "$(_neokuainiao_bin)" daemon
 	procd_set_param respawn 3600 5 0
 	procd_set_param stdout 1
 	procd_set_param stderr 1
@@ -14,10 +24,11 @@ start_service() {
 }
 
 stop_service() {
-	# 停止时主动恢复带宽，避免用户取消订阅后还占着提速额度
-	/usr/libexec/neokuainiao/kpn.sh down >/dev/null 2>&1
-	# 顺手清掉未完成的登录会话（里面有内存型临时密码）
-	/usr/libexec/neokuainiao/kpn.sh login-cancel >/dev/null 2>&1
+	# 停止时恢复带宽：新协议下发 v1/close，旧协议下发 recover。
+	# 两者都只关「本账号绑定的宽带」——这是官方语义。
+	"$(_neokuainiao_bin)" down >/dev/null 2>&1
+	# 清理临时登录会话（若有内存型临时密码）
+	"$(_neokuainiao_bin)" login-cancel >/dev/null 2>&1
 }
 
 service_triggers() {

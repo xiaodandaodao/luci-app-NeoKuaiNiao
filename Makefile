@@ -7,14 +7,14 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-neokuainiao
-PKG_VERSION:=1.2.3
-PKG_RELEASE:=2
+PKG_VERSION:=1.3.0
+PKG_RELEASE:=1
 PKG_MAINTAINER:=xiaodandaodao
 PKG_LICENSE:=MIT
 
-LUCI_TITLE:=NeoKuaiNiao - 迅雷快鸟宽带提速守护
-LUCI_DESCRIPTION:=迅雷快鸟提速守护：页面内账号密码+图形验证码登录（或凭证导入），查带宽 → 按需提速 → 心跳保活 → 掉速自动重试。
-LUCI_DEPENDS:=+luci-base +rpcd +uclient-fetch +openssl-util
+LUCI_TITLE:=NeoKuaiNiao - 迅雷快鸟宽带提速守护（新协议）
+LUCI_DESCRIPTION:=迅雷快鸟提速守护 v1.3：迁移官方新协议 speedup.xunlei.com（OAuth2 Bearer），导入登录态凭证 → 查提速状态 → 按需 v1/open 下发 → 整点自动续期。
+LUCI_DEPENDS:=+luci-base +rpcd +curl +ca-certificates
 LUCI_PKGARCH:=all
 
 define Package/luci-app-neokuainiao/conffiles

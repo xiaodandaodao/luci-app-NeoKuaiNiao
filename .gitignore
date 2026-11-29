@@ -3,3 +3,15 @@ dist/
 *.ipk
 __pycache__/
 .DS_Store
+# 本地临时/调试产物与含凭证的文件，绝不入库
+tmp/
+archive/
+tools/archive/
+tools/screenshots/
+*.state.json
+*kpn-watch*
+# 本机登录/探测工具（含验证码交互，非发布内容）
+tools/kp-login.sh
+tools/kp-probe.sh
+tools/kpn-watch.py
+tools/luci_probe.py
