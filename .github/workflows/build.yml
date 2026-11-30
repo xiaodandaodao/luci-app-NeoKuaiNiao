@@ -25,9 +25,9 @@ jobs:
       - name: Upload package artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: neokuainiao-1.2.3-2
+          name: neokuainiao-ipk
           path: |
-            dist/luci-app-neokuainiao_1.2.3-2_all.ipk
-            dist/luci-app-neokuainiao-payload_1.2.3-2.tar.gz
+            dist/luci-app-neokuainiao_*_all.ipk
+            dist/luci-app-neokuainiao-payload_*.tar.gz
           if-no-files-found: error
           retention-days: 14
