@@ -607,15 +607,41 @@ do_run_once() {
   fi
   do_up
 }
+# 分片等待（1.3.5）：把一次长等待拆成 30 秒一片，每片之后复查配置。
+# 旧实现把 interval 在守护启动时读进内存、之后不再重读，用户在 LuCI 里改
+# 「检查间隔」后必须等下一次重启才生效——表现就是「改成多少秒都还是 5 分钟」。
+# 现在 interval / enabled 任一变化都会让本轮等待提前结束，下一轮立即使用新值；
+# 即使保存动作没有触发服务重启（例如只保存不应用），配置也会在 30 秒内生效。
+_WAIT_SLICE=30
+_wait_tick() {
+  local total="${1:-300}" left step cur
+  case "$total" in ''|*[!0-9]*) total=300 ;; esac
+  left=$total
+  while [ "$left" -gt 0 ]; do
+    step=$_WAIT_SLICE
+    [ "$left" -lt "$step" ] && step=$left
+    sleep "$step"
+    left=$(( left - step ))
+    cur=$(_interval)
+    if [ "$cur" != "$total" ]; then
+      _log "检查间隔已变更（${total}s → ${cur}s），立即应用新间隔"
+      return 0
+    fi
+    _enabled || return 0
+  done
+  return 0
+}
+
 do_daemon() {
-  INTERVAL=$(_interval)
-  _log "新协议守护启动（speedup.xunlei.com，间隔 ${INTERVAL}s）"
+  _log "新协议守护启动（speedup.xunlei.com，间隔 $(_interval)s）"
   while :; do
+    INTERVAL=$(_interval)
     if ! _enabled; then
-      sleep "$INTERVAL"; continue
+      # 关闭状态：短周期轮询，便于在 LuCI 里一启用就立刻检查
+      sleep "$_WAIT_SLICE"; continue
     fi
     do_run_once
-    sleep "$INTERVAL"
+    _wait_tick "$INTERVAL"
   done
 }
 do_import_token() {

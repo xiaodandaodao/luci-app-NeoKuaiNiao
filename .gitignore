@@ -15,3 +15,4 @@ tools/kp-login.sh
 tools/kp-probe.sh
 tools/kpn-watch.py
 tools/luci_probe.py
+.workbuddy/

@@ -31,6 +31,12 @@ stop_service() {
 	"$(_neokuainiao_bin)" login-cancel >/dev/null 2>&1
 }
 
+reload_service() {
+	# 配置变更（uci apply / procd 触发）一律重启守护：
+	# 守护虽然会在 30 秒内自行发现间隔变更，但重启能立即落到新配置。
+	restart
+}
+
 service_triggers() {
 	procd_add_reload_trigger "neokuainiao"
 }

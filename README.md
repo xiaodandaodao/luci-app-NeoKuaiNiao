@@ -2,7 +2,7 @@
 
 迅雷快鸟宽带提速的 LuCI 插件：在路由器上常驻，自动维持提速状态，凭证到期前自动续期。
 
-![version](https://img.shields.io/badge/version-1.3.4--1-blue)
+![version](https://img.shields.io/badge/version-1.3.5--1-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/OpenWrt-21.02%2B-orange)
 
@@ -29,7 +29,7 @@
 
 ```bash
 # 路由器上（dropbear 无 sftp，走管道）
-cat dist/luci-app-neokuainiao_1.3.4-1_all.ipk | ssh root@192.168.1.1 'cat > /tmp/kpn.ipk'
+cat dist/luci-app-neokuainiao_1.3.5-1_all.ipk | ssh root@192.168.1.1 'cat > /tmp/kpn.ipk'
 ssh root@192.168.1.1 'opkg install /tmp/kpn.ipk'
 ```
 
@@ -75,7 +75,7 @@ neokuainiao login-password '<账号>'   # 密码从 /var/run/neokuainiao/login.p
 | UCI | 默认 | 说明 |
 |---|---|---|
 | `enabled` | `0` | 开机自启（页面登录成功会自动置 1） |
-| `interval` | `300` | 状态检查间隔（秒），建议 300~900，最低 120（服务端有约 120 秒点击窗口） |
+| `interval` | `300` | 状态检查间隔（秒），建议 300~900，最低 120（服务端有约 120 秒点击窗口）。1.3.5 起修改后 30 秒内生效，无需重启服务 |
 | `proto` | `v2` | 设为 `v1` 回退旧协议 `kpn.sh` |
 
 `fail_retry` / `heal_after` / `iface` 仅在 `proto=v1` 下使用，页面只在回退模式显示。
@@ -140,7 +140,8 @@ node    tests/test_ui_line_map.js     # 线路代码（js / ctjs）转中文
 
 | 版本 | 要点 |
 |---|---|
-| **1.3.4** | 状态卡恢复「线路」；凭证剩余改为秒级实时倒计时（状态文件新增 `token_exp`） |
+| **1.3.5** | 修「检查间隔」改了不生效：守护等待改为 30 秒分片、每片复查配置，改动无需重启即在 30 秒内生效 |
+| 1.3.4 | 状态卡恢复「线路」；凭证剩余改为秒级实时倒计时（状态文件新增 `token_exp`） |
 | 1.3.3 | 页面内账号密码登录；界面精简，按钮按状态切换 |
 | 1.3.2 | 授权码自轮换续期，彻底摆脱 2 小时人工导出 |
 | 1.3.0 | 迁移官方新协议 `speedup.xunlei.com`，消除新旧通道互斥（`errno=805`） |
