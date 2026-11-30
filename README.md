@@ -44,7 +44,7 @@ ssh root@192.168.1.1 'opkg install /tmp/kpn.ipk'
 | 首次使用 | 页面输入迅雷账号 + 密码 → 登录（静默验证码，无需识图） |
 | 日常 | 无需干预；服务随开机自启，按「检查间隔」维护状态 |
 | 换机 / 重刷 | 备份 `/etc/neokuainiao/cred.env`，恢复后即继续续期 |
-| 令牌已彻底过期 | 浏览器打开官方提速页登录，运行 `docs/export-token-console.js`，把 JSON 粘到页面「高级」里保存 |
+| 令牌已彻底过期 | 浏览器打开官方提速页登录，运行 `docs/export-token-console.js`，直接粘贴它输出的那一行 JSON（已自动进剪贴板） |
 
 命令行（`/usr/sbin/neokuainiao` 是 `kpn2.sh` 的封装）：
 
@@ -58,6 +58,18 @@ neokuainiao state           # 打印 status.json
 neokuainiao import-token '<浏览器导出的 JSON>'
 neokuainiao login-password '<账号>'   # 密码从 /var/run/neokuainiao/login.pw 读，不进 argv
 ```
+
+## 导出登录态（备用取凭证）
+
+账号密码登录失效、或换机迁移时，从官方网页端导出一份 `access_token`：
+
+1. Chrome 打开 `https://vip.xunlei.com/pages/2023/broadband-speed/m/` 并保持登录
+2. F12 → Console，粘贴 `docs/export-token-console.js` 全文，回车
+3. 控制台会打印一行 `{"access_token":"...","user_id":"..."}` 并**自动复制到剪贴板**，直接粘到 LuCI「凭证」框即可
+
+脚本只做三件事：从 `localStorage` / `sessionStorage` 里找出 `access_token`、校验它是真实 JWT（长度 > 50 且含 `.`）、拼成插件要的 JSON。找不到时才会打印脱敏排障信息，并明确标注「不要粘贴到插件」。
+
+> 页面是 OAuth2 公开客户端，**不发 refresh_token**，所以导出内容只有 token 一项，续期由插件的「授权码自轮换」负责。
 
 ## 工作原理
 
@@ -119,7 +131,7 @@ neokuainiao login-password '<账号>'   # 密码从 /var/run/neokuainiao/login.p
 | `htdocs/.../view/neokuainiao/overview.js` | LuCI 页面 |
 | `tools/build_ipk.py` | 本地打 ipk，无需 SDK |
 | `tools/kpn-watch.py` | 守护日志只读巡检（掉速 / 2204 / 恢复耗时统计），**绝不下发请求** |
-| `docs/export-token-console.js` | 浏览器控制台导出登录态（备用取凭证方式） |
+| `docs/export-token-console.js` | 浏览器控制台导出登录态：输出单行 JSON 并自动复制，失败时才打脱敏排障 |
 | `docs/20261129-服务端协议变更调查.md` | 新协议与续期链路的实测记录 |
 
 ## 开发与测试
@@ -134,13 +146,15 @@ python3 tests/test_login_password.py  # 账号密码登录：401/4022 映射、�
 python3 tests/test_2204_retry.py      # 旧协议 2204 重试时序
 python3 tests/test_state_fields.py    # status.json 的 ts / token_ttl / token_exp 自洽
 node    tests/test_ui_line_map.js     # 线路代码（js / ctjs）转中文
+node    tests/test_export_token_console.js  # 凭证导出脚本：真实结构 / 双层 JSON / 脱敏串 / 多 token
 ```
 
 ## 版本
 
 | 版本 | 要点 |
 |---|---|
-| **1.3.5** | 修「检查间隔」改了不生效：守护等待改为 30 秒分片、每片复查配置，改动无需重启即在 30 秒内生效 |
+| **1.3.6** | 修复凭证导出脚本：原先"找到 refresh_token 才输出"，而官方页面是公开客户端、恒无 refresh_token，导致只能拿到脱敏诊断；现改为有 `access_token` 即输出单行 JSON 并自动复制。粘贴框增加门禁，非 JSON 且非 `cred.env` 的内容直接拒绝，不再覆盖凭证文件。旧协议 `_save_cred` 改为增量写，修 `down` 会抹掉新协议 token |
+| 1.3.5 | 修「检查间隔」改了不生效：守护等待改为 30 秒分片、每片复查配置，改动无需重启即在 30 秒内生效 |
 | 1.3.4 | 状态卡恢复「线路」；凭证剩余改为秒级实时倒计时（状态文件新增 `token_exp`） |
 | 1.3.3 | 页面内账号密码登录；界面精简，按钮按状态切换 |
 | 1.3.2 | 授权码自轮换续期，彻底摆脱 2 小时人工导出 |

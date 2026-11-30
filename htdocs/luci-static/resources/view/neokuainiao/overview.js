@@ -361,6 +361,16 @@ return view.extend({
 			// 粘贴的是 JSON（浏览器导出的登录态）时必须走 import-token 解析，
 			// 直接写 cred.env 会因不是 shell 变量格式导致 source 失败、token 变空。
 			var asJson = (!isV1() && txt.charAt(0) === '{');
+
+			// 兜底：既不是以 { 开头的 JSON，也不是 cred.env 那种 KP_* 赋值，一律拒绝。
+			// 否则会把脱敏诊断之类的文本直接覆盖进 cred.env —— 语法合法但值为空，
+			// 之后所有读取都报「缺少 access_token」，且 grep -v 增量写还会把垃圾行留着。
+			if (!isV1() && !asJson && txt.indexOf('KP_') !== 0 && txt.indexOf('\nKP_') < 0) {
+				ui.addNotification(null, E('p', {},
+					_('粘贴内容既不是 JSON（应以 { 开头），也不是 cred.env（KP_* 赋值）。' +
+					  '请粘贴控制台输出的 {"access_token":"...","user_id":"..."}，避免直接覆盖凭证文件。')), 'error');
+				return Promise.resolve();
+			}
 			if (asJson) {
 				return runKpn('import-token', [ txt ]).then(function (r) {
 					ui.addNotification(null,
@@ -394,7 +404,7 @@ return view.extend({
 				E('code', {}, 'vip.xunlei.com/pages/2023/broadband-speed/m/'),
 				_(' 登录后，在控制台运行仓库里的 '),
 				E('code', {}, 'docs/export-token-console.js'),
-				_('，把输出的 JSON 粘到这里。导入一次即可长期有效（到期前自动轮换），只有令牌彻底过期才需要重来。')
+				_('，控制台会打印一行 {"access_token":"..."} 并自动复制，直接粘贴到这里。导入一次即可长期有效（到期前自动轮换），只有令牌彻底过期才需要重来。')
 			]),
 			credArea,
 			E('div', { 'style': 'margin-top:.6em' },

@@ -150,10 +150,17 @@ _load_cred() {
 }
 
 _save_cred() {
-  mkdir -p "$CRED_DIR"
-  umask 077
+  # 只重写旧协议自己管理的字段，保留新协议字段（KP_TOKEN/KP_REFRESH_TOKEN 等）。
+  # 两套协议共用同一份 cred.env：全量重写会把 v2 的 token 抹掉，导致守护进程
+  # 报「缺少 access_token」而无法自续期（1.3.5 实测踩到）。
+  mkdir -p "$CRED_DIR"; umask 077
+  local tmp="$CRED.tmp.$$"
+  if [ -s "$CRED" ]; then
+    grep -v -E '^(KP_USERID|KP_LOGINKEY|KP_SESSION|KP_PEERID|KP_DEVICESIGN|KP_PORTAL_IP|KP_PORTAL_API_PORT|KP_DIAL|USERID|LOGINKEY|SESSIONID|PEERID|DEVICESIGN|INTERFACE_IP|INTERFACE_PORT|DIAL_ACCOUNT)=' "$CRED" > "$tmp" 2>/dev/null || true
+  else
+    echo "# NeoKuaiNiao 凭证 —— 等同账号凭证，勿外传、勿打包进配置备份" > "$tmp"
+  fi
   {
-    echo "# NeoKuaiNiao 凭证 —— 等同账号凭证，勿外传、勿打包进配置备份"
     echo "KP_USERID='${KP_USERID:-}'"
     echo "KP_LOGINKEY='${KP_LOGINKEY:-}'"
     echo "KP_SESSION='${KP_SESSION:-}'"
@@ -162,7 +169,8 @@ _save_cred() {
     echo "KP_PORTAL_IP='${KP_PORTAL_IP:-}'"
     echo "KP_PORTAL_API_PORT='${KP_PORTAL_API_PORT:-}'"
     echo "KP_DIAL='${KP_DIAL:-}'"
-  } > "$CRED"
+  } >> "$tmp"
+  mv "$tmp" "$CRED"
   chmod 600 "$CRED" 2>/dev/null
 }
 
