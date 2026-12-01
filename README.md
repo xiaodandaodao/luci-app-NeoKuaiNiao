@@ -2,14 +2,14 @@
 
 迅雷快鸟宽带提速的 LuCI 插件：在路由器上常驻，自动维持提速状态，凭证到期前自动续期。
 
-![version](https://img.shields.io/badge/version-1.3.5--1-blue)
+![version](https://img.shields.io/badge/version-1.3.7--1-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/OpenWrt-21.02%2B-orange)
 
 ## 特性
 
 - **纯脚本、无编译**：`PKGARCH:=all`，任何 OpenWrt / QWRT 设备都能装
-- **页面内登录**：填迅雷账号密码即可，不用跑浏览器脚本；密码只经 tmpfs，登录后立即删除
+- **一键导入令牌**：浏览器控制台跑一段脚本，复制一行 JSON 粘进 LuCI 即可，路由器上不接触账号密码
 - **凭证自动续期**：access_token 是 2 小时有效的 JWT，剩余不足 1 小时自动用授权码轮换出新 token，**导入一次长期有效**
 - **掉速自愈**：定时查询提速状态，掉速或换 IP 后自动重新下发
 - **状态一眼可见**：当前带宽 / 提速上限 / 线路（省份 · 运营商）/ 账号 / 凭证剩余（秒级倒计时）
@@ -35,13 +35,13 @@ ssh root@192.168.1.1 'opkg install /tmp/kpn.ipk'
 
 也可以在 LuCI「系统 → 软件包 → 上传软件包」直接上传 `.ipk`。
 
-装完打开 **LuCI → 服务 → 迅雷快鸟提速**，填账号密码点「登录」即可，插件会自动启用服务并下发一次提速。
+装完打开 **LuCI → 服务 → 迅雷快鸟提速**，按页面「导入提速凭证」的指引从浏览器导出一行 JSON 并粘贴，插件会自动启用服务并下发一次提速。
 
 ## 使用
 
 | 场景 | 做法 |
 |---|---|
-| 首次使用 | 页面输入迅雷账号 + 密码 → 登录（静默验证码，无需识图） |
+| 首次使用 | 浏览器登录官方提速页 → 控制台运行 `docs/export-token-console.js` → 粘贴输出的一行 JSON |
 | 日常 | 无需干预；服务随开机自启，按「检查间隔」维护状态 |
 | 换机 / 重刷 | 备份 `/etc/neokuainiao/cred.env`，恢复后即继续续期 |
 | 令牌已彻底过期 | 浏览器打开官方提速页登录，运行 `docs/export-token-console.js`，直接粘贴它输出的那一行 JSON（已自动进剪贴板） |
@@ -56,12 +56,11 @@ neokuainiao renew           # 续期（剩余不足 1 小时才会真正轮换�
 neokuainiao rotate          # 只做授权码自轮换（排障用）
 neokuainiao state           # 打印 status.json
 neokuainiao import-token '<浏览器导出的 JSON>'
-neokuainiao login-password '<账号>'   # 密码从 /var/run/neokuainiao/login.pw 读，不进 argv
 ```
 
-## 导出登录态（备用取凭证）
+## 获取凭证（唯一方式）
 
-账号密码登录失效、或换机迁移时，从官方网页端导出一份 `access_token`：
+插件不在路由器上处理账号密码：官方登录链路对非官方客户端有 `client_secret` 校验（`/v1/auth/signin/token` 直接返回 403），真实账号实测也无法完成登录，因此 1.3.7 起已移除该入口。唯一可靠的方式是在已登录的浏览器里导出一份 `access_token`：
 
 1. Chrome 打开 `https://vip.xunlei.com/pages/2023/broadband-speed/m/` 并保持登录
 2. F12 → Console，粘贴 `docs/export-token-console.js` 全文，回车
@@ -86,7 +85,7 @@ neokuainiao login-password '<账号>'   # 密码从 /var/run/neokuainiao/login.p
 
 | UCI | 默认 | 说明 |
 |---|---|---|
-| `enabled` | `0` | 开机自启（页面登录成功会自动置 1） |
+| `enabled` | `0` | 开机自启（导入令牌后页面会自动置 1） |
 | `interval` | `300` | 状态检查间隔（秒），建议 300~900，最低 120（服务端有约 120 秒点击窗口）。1.3.5 起修改后 30 秒内生效，无需重启服务 |
 | `proto` | `v2` | 设为 `v1` 回退旧协议 `kpn.sh` |
 
@@ -131,9 +130,6 @@ neokuainiao login-password '<账号>'   # 密码从 /var/run/neokuainiao/login.p
 |---|---|
 | `ret=16` | token 失效，插件自动轮换后重试一次 |
 | `ret=11` | 运营商试用时段限制（2:00–14:00） |
-| `4022` | 登录：账号或密码错误 |
-| `4001` / `4002` | 登录：验证令牌被拒（通常重试即可） |
-| `4021` | 登录：需要短信验证（改用粘贴令牌） |
 | `711` | 旧协议限流（`proto=v1`），稍后自愈 |
 | `720` | 账号已在其它网络提速，额度被云端会话占用；按上文「errno=720」步骤在官网暂停加速 → 等 1–2 小时 → 官网开启 → 测速确认 → 再导 token |
 
@@ -141,7 +137,7 @@ neokuainiao login-password '<账号>'   # 密码从 /var/run/neokuainiao/login.p
 
 | 路径 | 说明 |
 |---|---|
-| `root/usr/libexec/neokuainiao/kpn2.sh` | 主实现：新协议 + 授权码自轮换 + 账号密码登录 |
+| `root/usr/libexec/neokuainiao/kpn2.sh` | 主实现：新协议 + 授权码自轮换 + 令牌导入 |
 | `root/usr/libexec/neokuainiao/kpn.sh` | 旧协议实现（`proto=v1` 回退用，随包发布） |
 | `root/etc/init.d/neokuainiao` | procd 服务（stop 时 close 恢复带宽） |
 | `root/etc/config/neokuainiao` | UCI 配置 |
@@ -160,7 +156,6 @@ python3 tools/build_ipk.py      # 产出 dist/luci-app-neokuainiao_<ver>-<rel>_a
 # 全部为离线桩测试：不联网、不碰路由器
 python3 tests/test_token_rotate.py    # 授权码自轮换：PKCE / 退避 / ret=16 重试
 python3 tests/test_refresh_token.py   # JWT 解析、续期阈值、rotation 落盘
-python3 tests/test_login_password.py  # 账号密码登录：401/4022 映射、密码文件必删
 python3 tests/test_2204_retry.py      # 旧协议 2204 重试时序
 python3 tests/test_state_fields.py    # status.json 的 ts / token_ttl / token_exp 自洽
 node    tests/test_ui_line_map.js     # 线路代码（js / ctjs）转中文
@@ -171,6 +166,7 @@ node    tests/test_export_token_console.js  # 凭证导出脚本：真实结构 
 
 | 版本 | 要点 |
 |---|---|
+| **1.3.7** | 移除账号密码登录：官方登录链路对非官方客户端有 `client_secret` 校验（`/v1/auth/signin/token` 返回 403），真实账号实测无法完成登录，功能实际不可用。页面收敛为「导入提速凭证」单一入口，同时删掉密码临时文件与 ACL 写入权限 |
 | **1.3.6** | 修复凭证导出脚本：原先"找到 refresh_token 才输出"，而官方页面是公开客户端、恒无 refresh_token，导致只能拿到脱敏诊断；现改为有 `access_token` 即输出单行 JSON 并自动复制。粘贴框增加门禁，非 JSON 且非 `cred.env` 的内容直接拒绝，不再覆盖凭证文件。旧协议 `_save_cred` 改为增量写，修 `down` 会抹掉新协议 token |
 | 1.3.5 | 修「检查间隔」改了不生效：守护等待改为 30 秒分片、每片复查配置，改动无需重启即在 30 秒内生效 |
 | 1.3.4 | 状态卡恢复「线路」；凭证剩余改为秒级实时倒计时（状态文件新增 `token_exp`） |

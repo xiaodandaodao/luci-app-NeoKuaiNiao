@@ -15,7 +15,6 @@
 			"uci": [ "neokuainiao" ],
 			"file": {
 				"/etc/neokuainiao/cred.env": [ "write" ],
-				"/var/run/neokuainiao/*": [ "write" ],
 				"/usr/libexec/neokuainiao/kpn.sh": [ "exec" ],
 				"/usr/libexec/neokuainiao/kpn2.sh": [ "exec" ],
 				"/etc/init.d/neokuainiao": [ "exec" ]

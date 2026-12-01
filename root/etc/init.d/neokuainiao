@@ -27,8 +27,6 @@ stop_service() {
 	# 停止时恢复带宽：新协议下发 v1/close，旧协议下发 recover。
 	# 两者都只关「本账号绑定的宽带」——这是官方语义。
 	"$(_neokuainiao_bin)" down >/dev/null 2>&1
-	# 清理临时登录会话（若有内存型临时密码）
-	"$(_neokuainiao_bin)" login-cancel >/dev/null 2>&1
 }
 
 reload_service() {

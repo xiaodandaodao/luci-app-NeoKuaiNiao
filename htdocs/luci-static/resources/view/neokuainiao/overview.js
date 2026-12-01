@@ -8,7 +8,6 @@
 
 var CRED_PATH  = '/etc/neokuainiao/cred.env';
 var STATE_PATH = '/var/run/neokuainiao/status.json';
-var LOGIN_PW   = '/var/run/neokuainiao/login.pw';
 var KPN_V1     = '/usr/libexec/neokuainiao/kpn.sh';
 var KPN_V2     = '/usr/libexec/neokuainiao/kpn2.sh';
 var INITD      = '/etc/init.d/neokuainiao';
@@ -99,15 +98,6 @@ function runKpn(cmd, args) {
 	});
 }
 
-function parseKV(txt) {
-	var o = {};
-	(txt || '').split('\n').forEach(function (line) {
-		var i = line.indexOf('=');
-		if (i > 0) o[line.substring(0, i)] = line.substring(i + 1);
-	});
-	return o;
-}
-
 return view.extend({
 	load: function () {
 		return Promise.all([
@@ -118,7 +108,6 @@ return view.extend({
 
 	render: function (data) {
 		var credText = data[1] || '';
-		var hasCred = credText.indexOf('KP_TOKEN=') >= 0 || credText.indexOf('access_token') >= 0;
 
 		/* ================= 状态卡 ================= */
 		var badge   = E('span', { 'class': 'label' }, _('读取中'));
@@ -184,7 +173,6 @@ return view.extend({
 				metaBox.textContent = _('暂无状态数据，服务可能未启动');
 				hintBox.style.display = 'none';
 				tokenBox.textContent = _('凭证 未登录');
-				loginDetailsOpen(!hasCred, null);
 				return;
 			}
 
@@ -208,7 +196,7 @@ return view.extend({
 				: (parts.length ? parts.join(' · ') + ' · ' : '') + _('尚未登录迅雷账号');
 
 			if (!logged) {
-				hintBox.textContent = _('在下方输入迅雷账号和密码即可开始提速。');
+				hintBox.textContent = _('尚未导入凭证：请展开下方「导入提速凭证」，粘贴浏览器导出的令牌。');
 				hintBox.style.display = '';
 			} else if (st.state === 'up_fail' || st.state === 'no_upgrade') {
 				hintBox.textContent = st.msg || _('提速未成功，请查看日志');
@@ -219,8 +207,6 @@ return view.extend({
 
 			btnUp.style.display = logged && st.state !== 'running' && st.state !== 'up' ? '' : 'none';
 			btnDown.style.display = logged && (st.state === 'running' || st.state === 'up') ? '' : 'none';
-
-			loginDetailsOpen(!st.has_session, st.userid);
 		}
 
 		function refresh() {
@@ -256,85 +242,6 @@ return view.extend({
 			if (!alive) { clearInterval(ticker); return; }
 			paintToken();
 		}, 1000);
-
-		/* ================= 登录卡 ================= */
-		var userIn = E('input', {
-			'class': 'cbi-input-text', 'type': 'text', 'autocomplete': 'username',
-			'placeholder': _('迅雷账号 / 手机号'), 'style': 'width:15em'
-		});
-		var passIn = E('input', {
-			'class': 'cbi-input-password', 'type': 'password', 'autocomplete': 'current-password',
-			'placeholder': _('密码'), 'style': 'width:15em'
-		});
-		var loginMsg = E('div', { 'class': 'cbi-section-descr', 'style': 'min-height:1.2em' }, '');
-		var loginSummary = E('summary', { 'style': 'cursor:pointer;font-weight:600' }, _('登录迅雷账号'));
-		var loginBody = E('div', { 'style': 'margin-top:.8em' }, [
-			E('div', { 'style': 'display:flex;flex-wrap:wrap;gap:.6em;align-items:center' }, [
-				userIn, passIn,
-				E('button', {
-					'class': 'btn cbi-button cbi-button-apply',
-					'click': ui.createHandlerFn(this, function () { return doLogin(); })
-				}, _('登录'))
-			]),
-			loginMsg,
-			E('p', { 'class': 'cbi-section-descr', 'style': 'margin:.4em 0 0;opacity:.85' }, [
-				_('密码只用于本次登录：经内存（tmpfs）交给本机脚本，登录完成立即删除，不写入 flash。'),
-				isV1() ? E('span', {}, _(' 旧协议模式下此处不可用，请用下方「粘贴令牌」。')) : ''
-			])
-		]);
-		var loginDetails = E('details', { 'class': 'cbi-section' }, [ loginSummary, loginBody ]);
-
-		function loginDetailsOpen(open, userid) {
-			if (open) {
-				loginDetails.setAttribute('open', 'open');
-				loginSummary.textContent = _('登录迅雷账号');
-			} else {
-				loginDetails.removeAttribute('open');
-				loginSummary.textContent = _('已登录 %s · 重新登录').format(userid || '');
-			}
-		}
-
-		function doLogin() {
-			if (isV1()) {
-				loginMsg.textContent = _('旧协议模式不支持在此登录，请使用下方「粘贴令牌」。');
-				return Promise.resolve();
-			}
-			var u = (userIn.value || '').trim(), p = passIn.value || '';
-			if (!u) { loginMsg.textContent = _('请填写迅雷账号'); userIn.focus(); return Promise.resolve(); }
-			if (!p) { loginMsg.textContent = _('请填写密码'); passIn.focus(); return Promise.resolve(); }
-
-			loginMsg.textContent = _('正在登录…');
-			return fs.write(LOGIN_PW, p, 384).then(function () {
-				passIn.value = '';
-				return runKpn('login-password', [ u ]);
-			}).then(function (r) {
-				var kv = parseKV(r.text);
-				if (kv.STAGE === 'ok') {
-					loginMsg.textContent = _('登录成功，正在开启服务并提速…');
-					passIn.value = '';
-					uci.set('neokuainiao', 'main', 'enabled', '1');
-					return Promise.resolve()
-						.then(function () { return uci.save('neokuainiao'); })
-						.catch(function () {})
-						.then(function () { return fs.exec(INITD, [ 'restart' ]).catch(function () {}); })
-						.then(function () { return fs.exec(kpnBin(), [ 'run-once' ]).catch(function () {}); })
-						.then(function () {
-							return refresh().then(function () {
-								loginMsg.textContent = _('登录成功，提速已开启');
-							});
-						});
-				}
-				loginMsg.textContent = (kv.MSG || _('登录失败')) +
-					(kv.ERRORCODE ? _('（错误码 %s）').format(kv.ERRORCODE) : '');
-				return Promise.resolve();
-			}).catch(function (e) {
-				loginMsg.textContent = _('登录失败：') + (e.message || e);
-			});
-		}
-
-		passIn.addEventListener('keydown', function (ev) {
-			if (ev.key === 'Enter') { ev.preventDefault(); doLogin(); }
-		});
 
 		/* ================= 高级：粘贴令牌 ================= */
 		var credArea = E('textarea', {
@@ -397,8 +304,8 @@ return view.extend({
 			});
 		}
 
-		var advPanel = E('details', { 'class': 'cbi-section' }, [
-			E('summary', { 'style': 'cursor:pointer;font-weight:600' }, _('高级：粘贴令牌导入')),
+		var advPanel = E('details', { 'class': 'cbi-section', 'open': 'open' }, [
+			E('summary', { 'style': 'cursor:pointer;font-weight:600' }, _('导入提速凭证')),
 			E('p', { 'class': 'cbi-section-descr' }, [
 				_('浏览器打开 '),
 				E('code', {}, 'vip.xunlei.com/pages/2023/broadband-speed/m/'),
@@ -457,7 +364,7 @@ return view.extend({
 		poll.start();
 
 		return map.render().then(function (node) {
-			return E('div', {}, [ statusPanel, loginDetails, node, advPanel ]);
+			return E('div', {}, [ statusPanel, node, advPanel ]);
 		}).then(function (node) {
 			return refresh().then(function () { return node; });
 		});
