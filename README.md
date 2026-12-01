@@ -2,7 +2,7 @@
 
 迅雷快鸟宽带提速的 LuCI 插件：在路由器上常驻，自动维持提速状态，凭证到期前自动续期。
 
-![version](https://img.shields.io/badge/version-1.3.7--1-blue)
+![version](https://img.shields.io/badge/version-1.3.7--2-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/OpenWrt-21.02%2B-orange)
 
@@ -166,7 +166,7 @@ node    tests/test_export_token_console.js  # 凭证导出脚本：真实结构 
 
 | 版本 | 要点 |
 |---|---|
-| **1.3.7** | 移除账号密码登录：登录前置风控（验证码档位随频次升级、需设备指纹），路由器无可用浏览器引擎，纯 HTTP 复刻需长期逆向且易招风控。页面收敛为「导入提速凭证」单一入口，同时删掉密码临时文件与 ACL 写入权限 |
+| **1.3.7** | 移除账号密码登录：登录前置风控（验证码档位随频次升级、需设备指纹），路由器无可用浏览器引擎，纯 HTTP 复刻需长期逆向且易招风控。页面收敛为「导入提速凭证」单一入口，同时删掉密码临时文件与 ACL 写入权限。1.3.7-1 起导出脚本随包分发，页面直接给出入口（只装 ipk 也能拿到脚本）；1.3.7-2 修正移除依据口径（原「缺 `client_secret` 所以架构上无解」不成立），功能不变 |
 | **1.3.6** | 修复凭证导出脚本：原先"找到 refresh_token 才输出"，而官方页面是公开客户端、恒无 refresh_token，导致只能拿到脱敏诊断；现改为有 `access_token` 即输出单行 JSON 并自动复制。粘贴框增加门禁，非 JSON 且非 `cred.env` 的内容直接拒绝，不再覆盖凭证文件。旧协议 `_save_cred` 改为增量写，修 `down` 会抹掉新协议 token |
 | 1.3.5 | 修「检查间隔」改了不生效：守护等待改为 30 秒分片、每片复查配置，改动无需重启即在 30 秒内生效 |
 | 1.3.4 | 状态卡恢复「线路」；凭证剩余改为秒级实时倒计时（状态文件新增 `token_exp`） |
