@@ -118,6 +118,17 @@ def stage_tree(src, stage):
     if os.path.isdir(htdocs):
         walk(htdocs, os.path.join(stage, "www"), "www/")
 
+    # 浏览器凭证导出脚本随包分发：docs/ 是唯一源，安装到 LuCI 静态目录，
+    # 页面直接给下载入口——只装 ipk 的用户不必去仓库找文件。
+    exp_src = os.path.join(src, "docs", "export-token-console.js")
+    if os.path.isfile(exp_src):
+        exp_rel = "www/luci-static/resources/view/neokuainiao/export-token-console.js"
+        dst = os.path.join(stage, exp_rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(exp_src, dst)
+        os.chmod(dst, 0o644)
+        entries.append((exp_rel, 0o644))
+
     return entries
 
 

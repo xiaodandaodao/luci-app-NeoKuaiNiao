@@ -63,7 +63,7 @@ neokuainiao import-token '<浏览器导出的 JSON>'
 插件不在路由器上处理账号密码：官方登录链路对非官方客户端有 `client_secret` 校验（`/v1/auth/signin/token` 直接返回 403），真实账号实测也无法完成登录，因此 1.3.7 起已移除该入口。唯一可靠的方式是在已登录的浏览器里导出一份 `access_token`：
 
 1. Chrome 打开 `https://vip.xunlei.com/pages/2023/broadband-speed/m/` 并保持登录
-2. F12 → Console，粘贴 `docs/export-token-console.js` 全文，回车
+2. F12 → Console，粘贴 `docs/export-token-console.js` 全文（或点 LuCI 页面「导入提速凭证」里的「导出脚本」链接打开后全选复制），回车
 3. 控制台会打印一行 `{"access_token":"...","user_id":"..."}` 并**自动复制到剪贴板**，直接粘到 LuCI「凭证」框即可
 
 脚本只做三件事：从 `localStorage` / `sessionStorage` 里找出 `access_token`、校验它是真实 JWT（长度 > 50 且含 `.`）、拼成插件要的 JSON。找不到时才会打印脱敏排障信息，并明确标注「不要粘贴到插件」。
@@ -145,7 +145,7 @@ neokuainiao import-token '<浏览器导出的 JSON>'
 | `htdocs/.../view/neokuainiao/overview.js` | LuCI 页面 |
 | `tools/build_ipk.py` | 本地打 ipk，无需 SDK |
 | `tools/kpn-watch.py` | 守护日志只读巡检（掉速 / 2204 / 恢复耗时统计），**绝不下发请求** |
-| `docs/export-token-console.js` | 浏览器控制台导出登录态：输出单行 JSON 并自动复制，失败时才打脱敏排障 |
+| `docs/export-token-console.js` | 浏览器控制台导出凭证：输出单行 JSON 并自动复制，失败时才打脱敏排障。打包时同步安装到 `/www/luci-static/resources/view/neokuainiao/`，页面「导入提速凭证」里有直接打开入口 |
 | `docs/20261129-服务端协议变更调查.md` | 新协议与续期链路的实测记录 |
 
 ## 开发与测试

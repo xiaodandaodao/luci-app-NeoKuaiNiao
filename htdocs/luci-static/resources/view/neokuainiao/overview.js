@@ -307,11 +307,15 @@ return view.extend({
 		var advPanel = E('details', { 'class': 'cbi-section', 'open': 'open' }, [
 			E('summary', { 'style': 'cursor:pointer;font-weight:600' }, _('导入提速凭证')),
 			E('p', { 'class': 'cbi-section-descr' }, [
-				_('浏览器打开 '),
+				_('1. 浏览器打开 '),
 				E('code', {}, 'vip.xunlei.com/pages/2023/broadband-speed/m/'),
-				_(' 登录后，在控制台运行仓库里的 '),
-				E('code', {}, 'docs/export-token-console.js'),
-				_('，控制台会打印一行 {"access_token":"..."} 并自动复制，直接粘贴到这里。导入一次即可长期有效（到期前自动轮换），只有令牌彻底过期才需要重来。')
+				_(' 并保持登录；2. 按 F12 切到 Console；3. 粘贴 '),
+				E('a', {
+					'href': '/luci-static/resources/view/neokuainiao/export-token-console.js',
+					'target': '_blank',
+					'style': 'text-decoration:underline'
+				}, _('导出脚本')),
+				_(' 的全部内容后回车（点开后可全选复制）。控制台会打印一行 {"access_token":"..."} 并自动复制，直接粘贴到下方。导入一次即可长期有效（到期前自动轮换），只有令牌彻底过期才需要重来。')
 			]),
 			credArea,
 			E('div', { 'style': 'margin-top:.6em' },
