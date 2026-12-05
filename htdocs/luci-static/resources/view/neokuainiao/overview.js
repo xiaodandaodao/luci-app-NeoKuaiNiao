@@ -28,6 +28,7 @@ var STATE_TEXT = {
 	'no_cred':    [ '未登录',   'cbi-button-negative' ],
 	'no_upgrade': [ '不支持提速', 'cbi-button-negative' ],
 	'up_fail':    [ '提速失败', 'cbi-button-negative' ],
+	'stale':      [ '状态待确认', '' ],
 	'unknown':    [ '未知',     '' ]
 };
 
@@ -167,7 +168,14 @@ return view.extend({
 		function paint(st) {
 			state = st; stateAt = Date.now();
 
-			var t = STATE_TEXT[(st && st.state) || 'unknown'] || STATE_TEXT['unknown'];
+			// 「已提速」必须有本机下发记录（last_up>0）。断电/重启会清空
+			// /var/run 下的状态文件，服务端却仍可能报 is_speedup=true，
+			// 此时不能显示「提速中」，否则用户看到的是一个没有实际下发的状态。
+			var raw = (st && st.state) || 'unknown';
+			var confirmed = (parseInt(st && st.last_up, 10) || 0) > 0;
+			var eff = ((raw === 'running' || raw === 'up') && !confirmed) ? 'stale' : raw;
+
+			var t = STATE_TEXT[eff] || STATE_TEXT['unknown'];
 			badge.className = 'label ' + t[1];
 			badge.textContent = t[0];
 
@@ -201,15 +209,18 @@ return view.extend({
 			if (!logged) {
 				hintBox.textContent = _('尚未导入凭证：请展开下方「导入提速凭证」，粘贴浏览器导出的令牌。');
 				hintBox.style.display = '';
-			} else if (st.state === 'up_fail' || st.state === 'no_upgrade') {
+			} else if (eff === 'stale') {
+				hintBox.textContent = st.msg || _('服务端报已提速，但本机没有提速记录（断电/重启后常见）。请点「立即提速」重新下发。');
+				hintBox.style.display = '';
+			} else if (eff === 'up_fail' || eff === 'no_upgrade') {
 				hintBox.textContent = st.msg || _('提速未成功，请查看日志');
 				hintBox.style.display = '';
 			} else {
 				hintBox.style.display = 'none';
 			}
 
-			btnUp.style.display = logged && st.state !== 'running' && st.state !== 'up' ? '' : 'none';
-			btnDown.style.display = logged && (st.state === 'running' || st.state === 'up') ? '' : 'none';
+			btnUp.style.display = logged && eff !== 'running' && eff !== 'up' ? '' : 'none';
+			btnDown.style.display = logged && (eff === 'running' || eff === 'up') ? '' : 'none';
 		}
 
 		function refresh() {

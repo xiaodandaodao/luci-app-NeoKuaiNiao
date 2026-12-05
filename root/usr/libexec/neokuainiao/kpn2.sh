@@ -575,14 +575,28 @@ _cred_hint() {
   esac
 }
 
+# 「已提速」的判定：服务端 is_speedup=true **且**本机确有下发记录（LAST_UP>0）。
+# 断电/重启后 /var/run 被清空，status.json 里的 last_up 归零，而服务端可能仍报
+# is_speedup=true（云端会话挂在旧 IP 上）。此时若照样写 running，界面会显示
+# 「提速中」却没有任何实际下发，点「提速」也被跳过——2026-12-05 实测到的正是这种
+# 「假提速」。所以缺少本机记录时只写 stale，交给用户点「立即提速」重新下发。
+STALE_MSG="服务端报已提速，但本机没有提速记录（断电/重启后常见）。请点「立即提速」重新下发"
+_boost_confirmed() {
+  [ "$IS_SPEEDUP" = "true" ] && [ "${LAST_UP:-0}" -gt 0 ]
+}
+
 do_status() {
   _load_cred
   [ -z "$KP_USERID" ] && { _warn "未导入凭证"; _state_write "no_cred" "未导入凭证"; return 1; }
   _ensure_token "$RENEW_BEFORE" || _warn "凭证续期失败：${MSG}（改用现有 token 查询）"
   _query_status || { _state_write "no_upgrade" "$(_cred_hint)"; return 1; }
-  if [ "$IS_SPEEDUP" = "true" ]; then
+  if _boost_confirmed; then
     _state_write "running" ""
     _log "提速中：下行 $((CUR_DOWN/1024))M → 上限 $((MAX_DOWN/1024))M"
+  elif [ "$IS_SPEEDUP" = "true" ]; then
+    # 服务端说已提速，但本机没有下发记录：不谎报「提速中」
+    _state_write "stale" "$STALE_MSG"
+    _log "服务端报已提速但本机无提速记录（last_up=0），不标记为提速中"
   else
     _state_write "down" "当前未提速"
     _log "未提速：下行 $((CUR_DOWN/1024))M → 上限 $((MAX_DOWN/1024))M"
@@ -597,7 +611,9 @@ do_up() {
     _state_write "no_cred" "缺少 access_token，请 import-token"; return 1
   fi
   _query_status >/dev/null 2>&1
-  if [ "$IS_SPEEDUP" = "true" ] && [ "${BOOST_OK:-0}" = "1" ]; then
+  # 只有「服务端已提速 + 本机有下发记录」才跳过；last_up=0（重启后）必须真下发一次，
+  # 否则点「提速」什么也不做，界面也永远没有「最近提速」。
+  if _boost_confirmed && [ "${BOOST_OK:-0}" = "1" ]; then
     _log "已在提速状态，跳过重复下发"
     _state_write "running" ""; return 0
   fi
@@ -652,10 +668,17 @@ do_run_once() {
     _log "状态查询失败：${MSG}"
     return 1
   fi
-  if [ "$IS_SPEEDUP" = "true" ]; then
+  if _boost_confirmed; then
     BOOST_OK=1
     _state_write "running" ""
     _log "已在提速状态，无需下发"
+    return 0
+  fi
+  if [ "$IS_SPEEDUP" = "true" ]; then
+    # 服务端说已提速、本机无记录：不自动重下发（可能再造一条占用额度的会话），
+    # 也不谎报提速中，等用户手动点「立即提速」
+    _state_write "stale" "$STALE_MSG"
+    _log "服务端报已提速但本机无提速记录（last_up=0），等待手动下发"
     return 0
   fi
   do_up

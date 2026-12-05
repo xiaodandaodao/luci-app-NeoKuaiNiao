@@ -20,7 +20,9 @@ jobs:
         with:
           python-version: "3.x"
       - name: Run regression tests
-        run: python3 tests/test_2204_retry.py
+        run: |
+          python3 tests/test_2204_retry.py
+          python3 tests/test_last_up_gate.py
       - name: Build IPK
         run: python3 tools/build_ipk.py
       # apk 必须在 apk-tools >= 3.0.6 下用 mkpkg 生成（v3 ADB 容器无法手拼），
