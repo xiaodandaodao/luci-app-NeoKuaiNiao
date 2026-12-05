@@ -473,14 +473,16 @@ do_state() {
 # --------------------------- 新协议业务 -------------------------------------
 # 查状态：设置 SPEED_OPEN / IS_SPEEDUP / CUR_DOWN(Kbps) / MAX_DOWN(Kbps) 等
 #
-# 接口选择（2026-11-29 实测）：
-#   v1/check_status 在「用户主动关闭加速」时返回 ret=5（msg=用户已经主动关闭加速），
-#     但 data 里字段仍完整（speed_open=false / is_speedup=false / 带宽档位）——
-#     这恰恰是需要下发提速的状态，不能当失败跳过；
-#   v2/check_status 同一状态下 ret=0 且字段完整，更适合做状态查询。
-#   提速状态以 is_speedup 为准（两个接口都准确）：true=已提速，false=未提速。
-#   speed_open 在 v2 下恒为 false、不可用于判断；v1 下准确但关闭时 ret=5。
-SPEED_OPEN=0; IS_SPEEDUP=0; START_TIME=""; END_TIME=""
+# 接口选择（2026-12-05 以官方前端 bundle 为准复核）：
+#   官方页面 index-*.js 里 `md=()=>Ze("v2/check_status")` 是状态机的主数据源，
+#   「当前宽带已提速」分支由 `checkStatusData.is_speedup` 决定；v1 只在两个地方
+#   出现：非会员试用分支的倒计时（checkStatusDataV1.start_time/end_time），以及
+#   用户点「提速」后的轮询（pollCheckStatus 先查 v1 直到 is_speedup 为真）。
+#   → 状态判定只用 v2 的 is_speedup，与官网一致，不混查 v1。
+#   v1/check_status 的 ret=5（msg=用户已经主动关闭加速）是「主动关闭」标记，
+#   本插件 stop 时下发 v1/close 也会把它置位，因此它反映的是历史操作而非实时
+#   状态；拿它当权威会误判为「未提速」（1.3.7-5 曾据此错判，勿再引用）。
+SPEED_OPEN=0; IS_SPEEDUP=0
 _query_status() {
   local r ret tries=0
   # 查询本身对 token 依赖较弱（可按源 IP 反查），但 token 过期后服务端会退化成
@@ -504,12 +506,8 @@ _query_status() {
   # （v2 下恒 false，仅作参考；1.3.1 修正了此前两者互换导致的误读）
   IS_SPEEDUP=$(_jget is_speedup "$r")
   SPEED_OPEN=$(_jget speed_open "$r")
-  # v2 无 start_time/end_time：已提速时补查 v1 取会话时段（仅用于日志展示）
-  if [ "$IS_SPEEDUP" = "true" ]; then
-    local r1; r1=$(_api_get "v1/check_status" "user_id=${KP_USERID}")
-    START_TIME=$(_jget start_time "$r1")
-    END_TIME=$(_jget end_time "$r1")
-  fi
+  # 注意：v2 不返回会话时段；官方页面也不展示已提速状态的时段，这里不再补查
+  # v1/check_status（1.3.7-6 移除）——那次多出来的请求只会制造矛盾读数。
   local basic target basic_up target_up
   basic=$(printf '%s' "$r" | sed -n 's/.*"basic_rate_down":\([0-9]*\).*/\1/p' | head -1)
   target=$(printf '%s' "$r" | sed -n 's/.*"target_rate_down":\([0-9]*\).*/\1/p' | head -1)
@@ -584,7 +582,7 @@ do_status() {
   _query_status || { _state_write "no_upgrade" "$(_cred_hint)"; return 1; }
   if [ "$IS_SPEEDUP" = "true" ]; then
     _state_write "running" ""
-    _log "提速中：下行 $((CUR_DOWN/1024))M → 上限 $((MAX_DOWN/1024))M  会话 ${START_TIME} ~ ${END_TIME}"
+    _log "提速中：下行 $((CUR_DOWN/1024))M → 上限 $((MAX_DOWN/1024))M"
   else
     _state_write "down" "当前未提速"
     _log "未提速：下行 $((CUR_DOWN/1024))M → 上限 $((MAX_DOWN/1024))M"
@@ -657,7 +655,7 @@ do_run_once() {
   if [ "$IS_SPEEDUP" = "true" ]; then
     BOOST_OK=1
     _state_write "running" ""
-    _log "已在提速状态（会话 ${START_TIME} ~ ${END_TIME}），无需下发"
+    _log "已在提速状态，无需下发"
     return 0
   fi
   do_up
