@@ -23,6 +23,7 @@ import base64
 import json
 import os
 import pathlib
+import re
 import subprocess
 import tempfile
 import time
@@ -117,7 +118,9 @@ echo "URLSAFE=$(printf %s "$2" | tr -d 'A-Za-z0-9_-' | wc -c)"
     check("challenge 43 字符", "CLEN=43" in out, out)
     check("method=S256", "METHOD=S256" in out, out)
     check("challenge != verifier", "SAME=no" in out, out)
-    check("base64url 无非法字符", "URLSAFE=0" in out, out)
+    # macOS 的 BSD wc -c 会把计数右对齐补空格（"URLSAFE=       0"），
+    # 直接子串匹配会假失败；这里用正则容忍空白。
+    check("base64url 无非法字符", bool(re.search(r"URLSAFE=\s*0\b", out)), out)
 
     print("[B] 自轮换成功")
     fresh = jwt(now + 7200)

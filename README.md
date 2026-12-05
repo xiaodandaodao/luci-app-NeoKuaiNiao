@@ -2,7 +2,7 @@
 
 迅雷快鸟宽带提速的 LuCI 插件：在路由器上常驻，自动维持提速状态，凭证到期前自动续期。
 
-![version](https://img.shields.io/badge/version-1.3.7--6-blue)
+![version](https://img.shields.io/badge/version-1.3.8-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/OpenWrt-21.02%2B-orange)
 
@@ -27,13 +27,33 @@
 
 ## 安装
 
+先确认路由器用的是哪个包管理器（有输出即是）：
+
+```sh
+apk --version     # OpenWrt 25.x / ImmortalWrt 25.x
+opkg --version    # OpenWrt 24.10 及更早
+```
+
+**apk 体系（25.x，推荐用 `.apk`）**：
+
+```bash
+cat dist/luci-app-neokuainiao-1.3.8-r1.apk | ssh root@192.168.1.1 'cat > /tmp/kpn.apk'
+ssh root@192.168.1.1 'apk add --allow-untrusted /tmp/kpn.apk'
+```
+
+包未签名，必须带 `--allow-untrusted`，否则报 `UNTRUSTED signature`。
+
+**opkg 体系（24.10 及更早，用 `.ipk`）**：
+
 ```bash
 # 路由器上（dropbear 无 sftp，走管道）
-cat dist/luci-app-neokuainiao_1.3.5-1_all.ipk | ssh root@192.168.1.1 'cat > /tmp/kpn.ipk'
+cat dist/luci-app-neokuainiao_1.3.8-1_all.ipk | ssh root@192.168.1.1 'cat > /tmp/kpn.ipk'
 ssh root@192.168.1.1 'opkg install /tmp/kpn.ipk'
 ```
 
-也可以在 LuCI「系统 → 软件包 → 上传软件包」直接上传 `.ipk`。
+也可以在 LuCI「系统 → 软件包 → 上传软件包」直接上传对应格式。
+
+两者都装不上时还有兜底：`dist/luci-app-neokuainiao-payload_*.tar.gz` 是纯 rootfs 负载，`tar xzf` 到 `/` 即可，但不会自动 enable/重启服务，需手工补 `/etc/init.d/neokuainiao enable && /etc/init.d/neokuainiao restart && killall -HUP rpcd`。
 
 装完打开 **LuCI → 服务 → 迅雷快鸟提速**，按页面「导入提速凭证」的指引从浏览器导出一行 JSON 并粘贴，插件会自动启用服务并下发一次提速。
 
@@ -166,6 +186,7 @@ node    tests/test_export_token_console.js  # 凭证导出脚本：真实结构 
 
 | 版本 | 要点 |
 |---|---|
+| **1.3.8** | 双格式产出：OpenWrt 25.x 起包管理器换成 apk-tools 3，`.ipk` 装不上，故新增 `.apk`（v3 ADB 容器）。apk 由 `apk mkpkg` 生成，`arch=noarch`，依赖 `ca-certificates` 在 apk 世界映射为 `ca-bundle`；配置文件走 `/lib/apk/packages/*.conffiles` 保护，升级不覆盖用户设置。CI 同一份源码同时产出 `.ipk` 与 `.apk`，装法见「安装」 |
 | **1.3.7-6** | 状态判定与官网严格对齐：官方前端 bundle 中状态机主数据源是 `v2/check_status`，「当前宽带已提速」由 `checkStatusData.is_speedup` 决定；v1 只用于非会员试用倒计时与点击提速后的轮询。故移除 `_query_status` 里「已提速时补查 v1/check_status 取会话时段」的额外请求（v2 不含时段、官网也不展示），消除同一时刻两个接口互相矛盾的读数。`v1/check_status` 的 `ret=5` 是「用户主动关闭」标记，本插件 `stop` 下发 `v1/close` 亦会置位，仅反映历史操作，不可当实时状态 |
 | **1.3.7-5** | 修复自动续期「只生效一次」：1.3.7-3 引入的「同一进程只自轮换一次」用变量置位实现，而守护进程长驻不退出，置位后终生不再轮换，第二轮直接假成功；token（2 小时）到期后只能人工重新导入。改为 120 秒时间窗去抖，同一轮重复调用仍只换一次授权码，跨轮必换 |
 | **1.3.7-4** | 修复页面永远显示「凭证 未登录 / 暂无状态数据」：`/var/run` 是 `/tmp/run` 的软链，rpcd 对 `file.read` 按 realpath 做 ACL 匹配，而 acl.d 只授权了 `/var/run/neokuainiao/*`，导致 `fs.read(status.json)` 一律 `permission denied`。ACL 补 `/tmp/run/neokuainiao/*` |

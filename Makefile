@@ -7,13 +7,13 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-neokuainiao
-PKG_VERSION:=1.3.7
-PKG_RELEASE:=6
+PKG_VERSION:=1.3.8
+PKG_RELEASE:=1
 PKG_MAINTAINER:=xiaodandaodao
 PKG_LICENSE:=MIT
 
 LUCI_TITLE:=NeoKuaiNiao - 迅雷快鸟宽带提速守护（新协议）
-LUCI_DESCRIPTION:=迅雷快鸟提速守护 v1.3：1.3.7-6 状态判定与官网对齐（官方 bundle 以 v2/check_status 的 is_speedup 为准，移除补查 v1/check_status 的混合读数；v1 的 ret=5 只是「主动关闭」标记，本插件 stop 时 v1/close 亦会置位）；迁移官方新协议 speedup.xunlei.com（OAuth2 Bearer），浏览器控制台导出登录态 → 导入令牌 → 查提速状态 → 按需 v1/open 下发，并用「授权码自轮换」自动续期 access_token；1.3.4 起状态卡恢复线路信息、凭证剩余时间按秒实时递减；1.3.5 起「检查间隔」改动无需重启服务，30 秒内自动生效；1.3.6 修复凭证导出脚本（公开客户端无 refresh_token 时也能导出，输出单行 JSON 并自动复制）与粘贴框误覆盖凭证文件的问题，旧协议保存凭证改为增量写以免抹掉新协议 token；1.3.7-5 修复守护进程「终生只自轮换一次」导致 2 小时后 token 过期锁死（去抖改为 120 秒时间窗，跨轮仍能续期）；1.3.7-4 修复 ACL 未授权 /tmp/run 导致前端读不到状态文件（/var/run 是 /tmp/run 的软链，rpcd 鉴权按 realpath 匹配）；1.3.7-3 修复本固件无 base64 命令导致 JWT 过期时间解析失败（表现为界面「剩余 s」为空、每次检查连打多次自轮换）；1.3.7 移除账号密码登录（登录前置风控：验证码档位随频次升级、需设备指纹，路由器无可用浏览器引擎，纯 HTTP 复刻需长期逆向且易招风控），凭证统一走浏览器导出 + 令牌导入。
+LUCI_DESCRIPTION:=迅雷快鸟提速守护 v1.3：1.3.8 起同时发布 .ipk 与 .apk 双格式（OpenWrt 25.x 改用 apk-tools 3，.ipk 装不上；apk 版由 apk mkpkg 生成 ADB 容器、arch=noarch，安装用 apk add --allow-untrusted）；1.3.7-6 状态判定与官网对齐（官方 bundle 以 v2/check_status 的 is_speedup 为准，移除补查 v1/check_status 的混合读数；v1 的 ret=5 只是「主动关闭」标记，本插件 stop 时 v1/close 亦会置位）；迁移官方新协议 speedup.xunlei.com（OAuth2 Bearer），浏览器控制台导出登录态 → 导入令牌 → 查提速状态 → 按需 v1/open 下发，并用「授权码自轮换」自动续期 access_token；1.3.4 起状态卡恢复线路信息、凭证剩余时间按秒实时递减；1.3.5 起「检查间隔」改动无需重启服务，30 秒内自动生效；1.3.6 修复凭证导出脚本（公开客户端无 refresh_token 时也能导出，输出单行 JSON 并自动复制）与粘贴框误覆盖凭证文件的问题，旧协议保存凭证改为增量写以免抹掉新协议 token；1.3.7-5 修复守护进程「终生只自轮换一次」导致 2 小时后 token 过期锁死（去抖改为 120 秒时间窗，跨轮仍能续期）；1.3.7-4 修复 ACL 未授权 /tmp/run 导致前端读不到状态文件（/var/run 是 /tmp/run 的软链，rpcd 鉴权按 realpath 匹配）；1.3.7-3 修复本固件无 base64 命令导致 JWT 过期时间解析失败（表现为界面「剩余 s」为空、每次检查连打多次自轮换）；1.3.7 移除账号密码登录（登录前置风控：验证码档位随频次升级、需设备指纹，路由器无可用浏览器引擎，纯 HTTP 复刻需长期逆向且易招风控），凭证统一走浏览器导出 + 令牌导入。
 LUCI_DEPENDS:=+luci-base +rpcd +curl +ca-certificates
 LUCI_PKGARCH:=all
 
