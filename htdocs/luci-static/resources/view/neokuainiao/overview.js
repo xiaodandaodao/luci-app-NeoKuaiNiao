@@ -256,6 +256,8 @@ return view.extend({
 				: !!(document.body && document.body.contains(statusPanel));
 			if (!alive) { clearInterval(ticker); return; }
 			paintToken();
+			var l = tokenRemain(), nv = (l === null) ? null : (l > 0);
+			if (nv !== credValid) paintCredNote();	/* 只在「有效↔过期」切换时重绘，避免每秒重写 */
 		}, 1000);
 
 		/* ================= 高级：粘贴令牌 ================= */
@@ -271,6 +273,7 @@ return view.extend({
 		   与「清空属正常」的语义。 */
 		var credNote = E('p', { 'class': 'cbi-section-descr', 'style': 'margin:.35em 0 0' }, '');
 		var credSaved = false;
+		var credValid = null;		/* null=未知 true=有效 false=已过期，供倒计时仅在切换时重绘 */
 
 		function credStored() {
 			return credSaved ||
@@ -284,19 +287,38 @@ return view.extend({
 				: ((/KP_USERID='?(\d+)/.exec(credText || '') || [])[1] || '');
 
 			if (isV1()) {
+				credNote.style.color = '';
 				credNote.textContent = stored
 					? _('凭证已保存在路由器（%s），刷新页面会重新显示在此框中，可直接编辑。').format(CRED_PATH)
 					: _('尚未保存凭证：请粘贴完整 cred.env 后点「保存」。');
 				return;
 			}
 			if (!stored) {
+				credNote.style.color = '';
 				credNote.textContent = _('尚未导入凭证：粘贴浏览器导出的 JSON 后点「保存」。');
 				credArea.placeholder = '{"access_token":"...","user_id":"..."}';
 				return;
 			}
-			var who = uid ? _('账号 %s').format(uid) : _('已登录');
-			credNote.textContent = _('凭证已保存到路由器（%s）：%s。刷新页面或重启都不会丢失；此输入框只显示本次粘贴的内容，导入成功后自动清空属正常现象。')
-				.format(CRED_PATH, who);
+
+			/* 已保存时把「当前是否有效」一并说清：令牌过期后必须人工重新导出，
+			   这里就是最容易被忽略的提醒点。 */
+			var who  = uid ? _('账号 %s').format(uid) : _('已登录');
+			var left = tokenRemain();
+			var exp  = parseInt(state && state.token_exp, 10) || 0;
+			credValid = (left === null) ? null : (left > 0);
+
+			if (credValid === false) {
+				credNote.style.color = '#d9534f';
+				credNote.textContent = _('凭证已保存到路由器（%s）：%s，但令牌已过期，需重新导出并导入。').format(CRED_PATH, who);
+			} else {
+				credNote.style.color = '';
+				var eff = (credValid === true)
+					? (exp > 0 ? _('当前有效，有效期至 %s（到期前自动续期）').format(fmtTime(exp))
+					            : _('当前有效'))
+					: _('当前有效性待确认');
+				credNote.textContent = _('凭证已保存到路由器（%s）：%s，%s。刷新页面或重启都不会丢失；此输入框只显示本次粘贴的内容，导入成功后自动清空属正常现象。')
+					.format(CRED_PATH, who, eff);
+			}
 			credArea.placeholder = _('已保存凭证；如需更换账号，粘贴新的导出 JSON 覆盖');
 		}
 
