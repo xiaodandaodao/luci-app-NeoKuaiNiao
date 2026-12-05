@@ -47,6 +47,13 @@ POST_INSTALL = """#!/bin/sh
 exit 0
 """
 
+# 升级路径必须单独给 post-upgrade：apk-tools v3 在替换已装包时只找
+# post-upgrade，不会回退到 post-install（src/database.c:3266
+# `(oldpkg == NULL) ? POST_INSTALL : POST_UPGRADE`）。2026-12-05 实测
+# 1.3.8→1.3.9 升级后守护没被重启，即因缺这个钩子。
+# OpenWrt include/package-pack.mk 也是用 post-install 的内容派生 post-upgrade。
+POST_UPGRADE = POST_INSTALL
+
 PRE_DEINSTALL = """#!/bin/sh
 [ -n "$IPKG_INSTROOT" ] || {
 	/etc/init.d/neokuainiao stop 2>/dev/null
@@ -139,8 +146,11 @@ def main():
     write_meta(stage, entries)
 
     post_install = os.path.join(adir, "post-install")
+    post_upgrade = os.path.join(adir, "post-upgrade")
     pre_deinstall = os.path.join(adir, "pre-deinstall")
-    for path, body in ((post_install, POST_INSTALL), (pre_deinstall, PRE_DEINSTALL)):
+    for path, body in ((post_install, POST_INSTALL),
+                       (post_upgrade, POST_UPGRADE),
+                       (pre_deinstall, PRE_DEINSTALL)):
         with open(path, "w") as f:
             f.write(body)
         os.chmod(path, 0o755)
@@ -164,6 +174,7 @@ def main():
            "--info", "maintainer:%s" % maintainer,
            "--info", "depends:%s" % deps,
            "--script", "post-install:%s" % post_install,
+           "--script", "post-upgrade:%s" % post_upgrade,
            "--script", "pre-deinstall:%s" % pre_deinstall,
            "--files", stage,
            "--output", outfile]

@@ -2,7 +2,7 @@
 
 迅雷快鸟宽带提速的 LuCI 插件：在路由器上常驻，自动维持提速状态，凭证到期前自动续期。
 
-![version](https://img.shields.io/badge/version-1.3.9-blue)
+![version](https://img.shields.io/badge/version-1.3.9--2-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/OpenWrt-21.02%2B-orange)
 
@@ -218,7 +218,7 @@ node    tests/test_export_token_console.js  # 凭证导出脚本：真实结构 
 
 | 版本 | 要点 |
 |---|---|
-| **1.3.9** | 修复「假提速」的状态谎报：断电/重启会清空 `/var/run` 下的 `status.json`，`last_up` 归零，而服务端仍可能报 `is_speedup=true`。此前会照样显示「提速中」并跳过下发，用户点「提速」也无反应、看不到「最近提速」。现要求「已提速」必须同时满足「服务端 is_speedup=true」与「本机 last_up>0」，缺少后者时显示「状态待确认」并提示重新下发；点「立即提速」会真正下发一次 `v1/open` 而不是被跳过 |
+| **1.3.9** | 修复「假提速」的状态谎报：断电/重启会清空 `/var/run` 下的 `status.json`，`last_up` 归零，而服务端仍可能报 `is_speedup=true`。此前会照样显示「提速中」并跳过下发，用户点「提速」也无反应、看不到「最近提速」。现要求「已提速」必须同时满足「服务端 is_speedup=true」与「本机 last_up>0」，缺少后者时显示「状态待确认」并提示重新下发；点「立即提速」会真正下发一次 `v1/open` 而不是被跳过；1.3.9-2 补齐 apk 包的 `post-upgrade` 钩子（apk-tools v3 升级时只认该钩子，不回退 `post-install`，此前升级后守护不会被重启） |
 | **1.3.8** | 双格式产出：OpenWrt 25.x 起包管理器换成 apk-tools 3，`.ipk` 装不上，故新增 `.apk`（v3 ADB 容器）。apk 由 `apk mkpkg` 生成，`arch=noarch`，依赖 `ca-certificates` 在 apk 世界映射为 `ca-bundle`；配置文件走 `/lib/apk/packages/*.conffiles` 保护，升级不覆盖用户设置。CI 同一份源码同时产出 `.ipk` 与 `.apk`，装法见「安装」 |
 | **1.3.7-6** | 状态判定与官网严格对齐：官方前端 bundle 中状态机主数据源是 `v2/check_status`，「当前宽带已提速」由 `checkStatusData.is_speedup` 决定；v1 只用于非会员试用倒计时与点击提速后的轮询。故移除 `_query_status` 里「已提速时补查 v1/check_status 取会话时段」的额外请求（v2 不含时段、官网也不展示），消除同一时刻两个接口互相矛盾的读数。`v1/check_status` 的 `ret=5` 是「用户主动关闭」标记，本插件 `stop` 下发 `v1/close` 亦会置位，仅反映历史操作，不可当实时状态 |
 | **1.3.7-5** | 修复自动续期「只生效一次」：1.3.7-3 引入的「同一进程只自轮换一次」用变量置位实现，而守护进程长驻不退出，置位后终生不再轮换，第二轮直接假成功；token（2 小时）到期后只能人工重新导入。改为 120 秒时间窗去抖，同一轮重复调用仍只换一次授权码，跨轮必换 |
