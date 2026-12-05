@@ -167,6 +167,7 @@ return view.extend({
 
 		function paint(st) {
 			state = st; stateAt = Date.now();
+			paintCredNote();
 
 			// 「已提速」必须有本机下发记录（last_up>0）。断电/重启会清空
 			// /var/run 下的状态文件，服务端却仍可能报 is_speedup=true，
@@ -265,6 +266,40 @@ return view.extend({
 		});
 		credArea.value = isV1() ? credText : '';
 
+		/* 凭证保存状态说明：导入成功后输入框会被清空（不把 bearer token 留在页面里），
+		   用户刷新后看到空框，容易误以为凭证没保存而反复导入，这里明确交代存放位置
+		   与「清空属正常」的语义。 */
+		var credNote = E('p', { 'class': 'cbi-section-descr', 'style': 'margin:.35em 0 0' }, '');
+		var credSaved = false;
+
+		function credStored() {
+			return credSaved ||
+				!!(state && (state.has_session == 1 || state.has_session === '1')) ||
+				/KP_TOKEN='?[^'\s]/.test(credText || '');
+		}
+
+		function paintCredNote() {
+			var stored = credStored();
+			var uid = (state && state.userid) ? String(state.userid)
+				: ((/KP_USERID='?(\d+)/.exec(credText || '') || [])[1] || '');
+
+			if (isV1()) {
+				credNote.textContent = stored
+					? _('凭证已保存在路由器（%s），刷新页面会重新显示在此框中，可直接编辑。').format(CRED_PATH)
+					: _('尚未保存凭证：请粘贴完整 cred.env 后点「保存」。');
+				return;
+			}
+			if (!stored) {
+				credNote.textContent = _('尚未导入凭证：粘贴浏览器导出的 JSON 后点「保存」。');
+				credArea.placeholder = '{"access_token":"...","user_id":"..."}';
+				return;
+			}
+			var who = uid ? _('账号 %s').format(uid) : _('已登录');
+			credNote.textContent = _('凭证已保存到路由器（%s）：%s。刷新页面或重启都不会丢失；此输入框只显示本次粘贴的内容，导入成功后自动清空属正常现象。')
+				.format(CRED_PATH, who);
+			credArea.placeholder = _('已保存凭证；如需更换账号，粘贴新的导出 JSON 覆盖');
+		}
+
 		function saveCred() {
 			var txt = (credArea.value || '').trim();
 			if (!txt) { ui.addNotification(null, E('p', {}, _('内容为空')), 'warning'); return Promise.resolve(); }
@@ -294,8 +329,15 @@ return view.extend({
 			}
 			if (asJson) {
 				return runKpn('import-token', [ txt ]).then(function (r) {
-					ui.addNotification(null,
-						E('pre', { 'style': 'white-space:pre-wrap;margin:0' }, r.text), r.ok ? 'info' : 'warning');
+					var kids = [ E('pre', { 'style': 'white-space:pre-wrap;margin:0' }, r.text) ];
+					if (r.ok) {
+						/* 导入成功后主动清空：token 不留在页面里，同时用提示说清「清空≠丢失」 */
+						credArea.value = '';
+						credSaved = true;
+						kids.push(E('p', { 'style': 'margin:.4em 0 0' },
+							_('凭证已保存到路由器（%s），输入框清空属正常现象：刷新页面不会再显示令牌，但凭证不会丢失。').format(CRED_PATH)));
+					}
+					ui.addNotification(null, E('div', {}, kids), r.ok ? 'info' : 'warning');
 					if (!r.ok) return;
 					uci.set('neokuainiao', 'main', 'enabled', '1');
 					return Promise.resolve()
@@ -306,7 +348,8 @@ return view.extend({
 				});
 			}
 			return fs.write(CRED_PATH, txt + '\n', 384).then(function () {
-				ui.addNotification(null, E('p', {}, _('凭证已保存')), 'info');
+				credSaved = true;
+				ui.addNotification(null, E('p', {}, _('凭证已保存到路由器（%s）').format(CRED_PATH)), 'info');
 				return runKpn('renew').then(function (r) {
 					if (!r.ok && r.text)
 						ui.addNotification(null,
@@ -332,6 +375,7 @@ return view.extend({
 				_(' 的全部内容后回车（点开后可全选复制）。控制台会打印一行 {"access_token":"..."} 并自动复制，直接粘贴到下方。导入一次即可长期有效（到期前自动轮换），只有令牌彻底过期才需要重来。')
 			]),
 			credArea,
+			credNote,
 			E('div', { 'style': 'margin-top:.6em' },
 				E('button', {
 					'class': 'btn cbi-button cbi-button-action',
