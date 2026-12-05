@@ -7,6 +7,9 @@
 'require poll';
 
 var CRED_PATH  = '/etc/neokuainiao/cred.env';
+/* 注意：必须用 /var/run 路径读取，但 rpcd 鉴权时会 realpath 展开成 /tmp/run，
+   所以 acl.d 里除了 /var/run/neokuainiao/* 还必须授权 /tmp/run/neokuainiao/*，
+   否则 fs.read 会返回 permission denied（前端表现为「凭证 未登录 / 暂无状态数据」）。*/
 var STATE_PATH = '/var/run/neokuainiao/status.json';
 var KPN_V1     = '/usr/libexec/neokuainiao/kpn.sh';
 var KPN_V2     = '/usr/libexec/neokuainiao/kpn2.sh';

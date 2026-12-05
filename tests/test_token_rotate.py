@@ -14,18 +14,23 @@
   D  换授权码失败：进入 15 分钟退避，退避期内不再打服务端
   E  换 token 失败：KP_TOKEN 保持原值（不能写坏凭证）
   F  _api_post 遇 ret=16：自动轮换并重试一次
+  G  长驻守护跨轮续期：1.3.7-3 的进程级一次性标记会「终生只续期一次」，
+     下一轮直接假成功，token 两小时后过期即永久锁死（1.3.7-5 回归）
 
 用法：python3 tests/test_token_rotate.py
 """
 import base64
 import json
+import os
 import pathlib
 import subprocess
 import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SRC = ROOT / "root" / "usr" / "libexec" / "neokuainiao" / "kpn2.sh"
+# KPN2_SRC 可指向任意历史/候选脚本，便于「旧版本应当失败」的对照回归
+SRC = pathlib.Path(os.environ.get("KPN2_SRC")
+                   or ROOT / "root" / "usr" / "libexec" / "neokuainiao" / "kpn2.sh")
 
 PASS = 0
 FAIL = []
@@ -166,6 +171,21 @@ echo "BODY=$BODY"''')
     check("最终返回 ret=0", '"ret": 0' in p.stdout, p.stdout.strip()[:200])
     check("共 4 次请求（open→code→token→open）", n == 4, f"curl 调用 {n} 次")
     check("新 token 已落盘", fresh2 in cred, cred[:80])
+
+    print("[G] 长驻守护跨轮续期（回归：进程级一次性标记）")
+    t1 = jwt(now + 7200)
+    t2 = jwt(now + 6900)   # 故意与 t1 不同，避免断言被相同串「蒙对」
+    p, n, cred, _ = run_case(
+        [json.dumps({"code": "c1"}), json.dumps({"access_token": t1}),
+         json.dumps({"code": "c2"}), json.dumps({"access_token": t2})],
+        '''export KPN_ROTATE_MIN_GAP=1
+_do_rotate; echo "RC1=$?"
+_do_rotate; echo "RC2=$?"
+sleep 2
+_do_rotate; echo "RC3=$?"''')
+    check("同一轮内第二次被去抖（首轮 2 次请求）", "RC2=0" in p.stdout, p.stdout.strip())
+    check("跨轮（>窗口）仍能真正轮换：共 4 次请求", n == 4, f"curl 调用 {n} 次")
+    check("第二次轮换的 token 已落盘", t2 in cred, cred[:120])
 
     print()
     print(f"通过 {PASS} 项" + (f"，失败 {len(FAIL)} 项：{FAIL}" if FAIL else "，全部通过"))

@@ -153,6 +153,28 @@ _vraw() { [ "${KPN_VERBOSE:-0}" = "1" ] && _log "raw: $1" >&2; }
 _note() { echo "[neokuainiao-v2] $*" >&2; logger -t "$LOG_TAG" "$*" 2>/dev/null; }
 
 # --------------------------- token 生命周期 ---------------------------------
+# base64 编解码。1.3.7-3：ImmortalWrt 25.x（apk 体系）的 busybox 常常不带
+# base64 applet，裸调 `base64` 会静默失败——后果是 JWT 的 exp 解析不出来
+# （界面显示「剩余 s」、token_ttl=-1），进而每次检查都判定「token 未知=过期」
+# 并连打 2~3 次自轮换，白白消耗授权码配额。必须显式回退 openssl。
+_b64dec() {
+  if command -v base64 >/dev/null 2>&1; then
+    base64 -d 2>/dev/null
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl base64 -d -A 2>/dev/null
+  else
+    return 1
+  fi
+}
+_b64enc() {
+  if command -v base64 >/dev/null 2>&1; then
+    base64 2>/dev/null | tr -d '\n'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl base64 -A 2>/dev/null | tr -d '\n'
+  else
+    return 1
+  fi
+}
 # access_token 是 JWT：payload 里 exp - iat = 7200s。用 exp 判断剩余寿命，
 # 比本地记录导入时间可靠（手工 token-set / 时区变化都不会算错）。
 _jwt_exp() {
@@ -165,7 +187,7 @@ _jwt_exp() {
     2) p="${p}==" ;;
     3) p="${p}=" ;;
   esac
-  printf '%s' "$p" | base64 -d 2>/dev/null | sed -n 's/.*"exp"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1
+  printf '%s' "$p" | _b64dec | sed -n 's/.*"exp"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1
 }
 # 剩余秒数；无法解析输出空串
 _token_ttl() {
@@ -207,13 +229,13 @@ _pkce() {
   if command -v openssl >/dev/null 2>&1; then
     v=$(openssl rand -base64 32 2>/dev/null | tr -d '\n')
   fi
-  [ -n "$v" ] || v=$(head -c 32 /dev/urandom 2>/dev/null | base64 | tr -d '\n')
+  [ -n "$v" ] || v=$(head -c 32 /dev/urandom 2>/dev/null | _b64enc)
   v=$(printf '%s' "$v" | sed 's/+/-/g; s|/|_|g; s/=//g')
   [ -n "$v" ] || return 1
   if command -v openssl >/dev/null 2>&1; then
-    c=$(printf '%s' "$v" | openssl dgst -sha256 -binary 2>/dev/null | base64 | tr -d '\n')
+    c=$(printf '%s' "$v" | openssl dgst -sha256 -binary 2>/dev/null | _b64enc)
   elif command -v sha256sum >/dev/null 2>&1 && command -v xxd >/dev/null 2>&1; then
-    c=$(printf '%s' "$v" | sha256sum | cut -d' ' -f1 | xxd -r -p | base64 | tr -d '\n')
+    c=$(printf '%s' "$v" | sha256sum | cut -d' ' -f1 | xxd -r -p | _b64enc)
   fi
   c=$(printf '%s' "$c" | sed 's/+/-/g; s|/|_|g; s/=//g')
   if [ -z "$c" ]; then c="$v"; m=plain; fi
@@ -236,6 +258,22 @@ _do_rotate() {
   if ! _rotate_allowed; then
     ERRNO="rotate_backoff"; MSG="自轮换失败退避中（15 分钟后再试）"; return 1
   fi
+  # 1.3.7-5：去抖改成「时间窗口」，不再用进程级一次性标记。
+  # 1.3.7-3 用 _ROTATED_ONCE 抑制同一轮（do_status / _ensure_token /
+  # _query_status 会各调一次续期）的重复换码，但该变量置位后再不复位；
+  # 守护进程长驻，于是「终生只续期一次」——下一轮该续期时直接 return 0
+  # 装作成功，2 小时后 token 过期即永久锁死，只能人工重新导入登录态。
+  # 现在只抑制同一轮内的重复请求：默认 120s 窗口，远小于检查间隔，
+  # 每轮仍能真正轮换一次；KPN_ROTATE_MIN_GAP=0 可关闭去抖（排障用）。
+  local _now_ts _gap
+  _gap="${KPN_ROTATE_MIN_GAP:-120}"
+  case "$_gap" in ''|*[!0-9]*) _gap=120 ;; esac
+  _now_ts=$(date +%s)
+  if [ "${KPN_ROTATE_FORCE:-0}" != "1" ] && [ "${_ROTATE_LAST_TS:-0}" != "0" ] \
+     && [ $(( _now_ts - _ROTATE_LAST_TS )) -lt "$_gap" ]; then
+    return 0
+  fi
+  _ROTATE_LAST_TS="$_now_ts"
   local pv pc pm st body r code at rt ec desc
   set -- $(_pkce 2>/dev/null)
   pv="${1:-}"; pc="${2:-}"; pm="${3:-S256}"
@@ -277,6 +315,7 @@ _do_rotate() {
   rt=$(_jget refresh_token "$r")
   [ -n "$rt" ] && KP_REFRESH_TOKEN="$rt"
   _rotate_clear_fail; _refresh_clear_fail
+  _ROTATE_LAST_TS=$(date +%s)
   _save_cred_fields
   ERRNO=""; MSG=""
   _note "access_token 已自轮换，剩余 $(_token_ttl)s"
@@ -523,11 +562,26 @@ _do_bind() {
 }
 
 # ------------------------------- 命令 ----------------------------------------
+# 登录态彻底过期时，errno=16 对用户毫无信息量；页面 no_upgrade 分支直接展示
+# 状态文件的 msg，这里把它换成可操作的提示（否则只剩「登录失败」四个字）。
+_cred_hint() {
+  local ttl_now
+  ttl_now=$(_token_ttl)
+  case "$ttl_now" in
+    ''|*[!0-9-]*) printf '%s' "${MSG}" ;;
+    *) if [ "$ttl_now" -le 30 ]; then
+         printf '%s' "登录态已过期（剩余 ${ttl_now}s），令牌无法自行续期：请在已登录的迅雷页面重新导出凭证后导入"
+       else
+         printf '%s' "${MSG}"
+       fi ;;
+  esac
+}
+
 do_status() {
   _load_cred
   [ -z "$KP_USERID" ] && { _warn "未导入凭证"; _state_write "no_cred" "未导入凭证"; return 1; }
   _ensure_token "$RENEW_BEFORE" || _warn "凭证续期失败：${MSG}（改用现有 token 查询）"
-  _query_status || { _state_write "no_upgrade" "${MSG}"; return 1; }
+  _query_status || { _state_write "no_upgrade" "$(_cred_hint)"; return 1; }
   if [ "$IS_SPEEDUP" = "true" ]; then
     _state_write "running" ""
     _log "提速中：下行 $((CUR_DOWN/1024))M → 上限 $((MAX_DOWN/1024))M  会话 ${START_TIME} ~ ${END_TIME}"
@@ -596,7 +650,7 @@ do_run_once() {
   _load_cred; _inherit_state
   [ -z "$KP_USERID" ] && { _state_write "no_cred" "未导入凭证"; return 1; }
   if ! _query_status; then
-    _state_write "no_upgrade" "${MSG}"
+    _state_write "no_upgrade" "$(_cred_hint)"
     _log "状态查询失败：${MSG}"
     return 1
   fi

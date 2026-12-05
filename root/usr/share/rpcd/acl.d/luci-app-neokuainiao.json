@@ -6,6 +6,7 @@
 			"file": {
 				"/etc/neokuainiao/cred.env": [ "read" ],
 				"/var/run/neokuainiao/*": [ "read" ],
+				"/tmp/run/neokuainiao/*": [ "read" ],
 				"/usr/libexec/neokuainiao/kpn.sh": [ "exec" ],
 				"/usr/libexec/neokuainiao/kpn2.sh": [ "exec" ],
 				"/etc/init.d/neokuainiao": [ "exec" ]
