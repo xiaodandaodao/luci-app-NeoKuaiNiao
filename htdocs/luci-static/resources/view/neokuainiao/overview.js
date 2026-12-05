@@ -268,10 +268,18 @@ return view.extend({
 		});
 		credArea.value = isV1() ? credText : '';
 
-		/* 凭证保存状态说明：导入成功后输入框会被清空（不把 bearer token 留在页面里），
-		   用户刷新后看到空框，容易误以为凭证没保存而反复导入，这里明确交代存放位置
-		   与「清空属正常」的语义。 */
-		var credNote = E('p', { 'class': 'cbi-section-descr', 'style': 'margin:.35em 0 0' }, '');
+		/* 凭证状态框：导入成功后输入框会被清空（不把 bearer token 留在页面里），
+		   用户刷新后看到空框，容易误以为凭证没保存而反复导入。这里用带颜色的
+		   状态框明确交代「已保存 + 当前是否有效」，过期时直接转红提醒重新导入。
+		   颜色只用于左侧色条与圆点，文字沿用主题色，浅色/深色主题都可读。 */
+		var credDot = E('span', {
+			'style': 'display:inline-block;width:.55em;height:.55em;border-radius:50%;margin-right:.5em;vertical-align:middle;background:#78909c'
+		}, '');
+		var credTitleText = E('span', {}, '');
+		var credNoteBody = E('div', { 'style': 'margin-top:.2em;opacity:.88' }, '');
+		var credNote = E('div', {
+			'style': 'margin:.55em 0 0;padding:.55em .7em;border-radius:4px;border-left:4px solid #78909c;background:rgba(127,127,127,.08);font-size:13px;line-height:1.5'
+		}, [ E('div', { 'style': 'font-weight:600' }, [ credDot, credTitleText ]), credNoteBody ]);
 		var credSaved = false;
 		var credValid = null;		/* null=未知 true=有效 false=已过期，供倒计时仅在切换时重绘 */
 
@@ -281,43 +289,49 @@ return view.extend({
 				/KP_TOKEN='?[^'\s]/.test(credText || '');
 		}
 
+		function credPaint(color, title, body) {
+			credDot.style.background = color;
+			credNote.style.borderLeftColor = color;
+			credTitleText.textContent = title;
+			credNoteBody.textContent = body;
+		}
+
 		function paintCredNote() {
 			var stored = credStored();
 			var uid = (state && state.userid) ? String(state.userid)
 				: ((/KP_USERID='?(\d+)/.exec(credText || '') || [])[1] || '');
+			var who = uid ? _('账号 %s').format(uid) : _('已登录');
 
 			if (isV1()) {
-				credNote.style.color = '';
-				credNote.textContent = stored
-					? _('凭证已保存在路由器（%s），刷新页面会重新显示在此框中，可直接编辑。').format(CRED_PATH)
-					: _('尚未保存凭证：请粘贴完整 cred.env 后点「保存」。');
+				credValid = null;
+				if (stored) credPaint('#43a047', _('凭证已保存'),
+					_('文件 %s，刷新页面会重新显示在此框中，可直接编辑。').format(CRED_PATH));
+				else credPaint('#78909c', _('尚未保存凭证'), _('请粘贴完整 cred.env 后点「保存」。'));
 				return;
 			}
 			if (!stored) {
-				credNote.style.color = '';
-				credNote.textContent = _('尚未导入凭证：粘贴浏览器导出的 JSON 后点「保存」。');
+				credValid = null;
+				credPaint('#78909c', _('未导入凭证'), _('粘贴浏览器导出的 JSON 后点「保存」。'));
 				credArea.placeholder = '{"access_token":"...","user_id":"..."}';
 				return;
 			}
 
 			/* 已保存时把「当前是否有效」一并说清：令牌过期后必须人工重新导出，
-			   这里就是最容易被忽略的提醒点。 */
-			var who  = uid ? _('账号 %s').format(uid) : _('已登录');
+			   这里是最容易被忽略的提醒点。 */
 			var left = tokenRemain();
 			var exp  = parseInt(state && state.token_exp, 10) || 0;
 			credValid = (left === null) ? null : (left > 0);
 
 			if (credValid === false) {
-				credNote.style.color = '#d9534f';
-				credNote.textContent = _('凭证已保存到路由器（%s）：%s，但令牌已过期，需重新导出并导入。').format(CRED_PATH, who);
+				credPaint('#e53935', _('凭证已过期'),
+					_('%s · 令牌已过期，需重新导出并导入。凭证文件仍在 %s，重新导入会覆盖。').format(who, CRED_PATH));
+			} else if (credValid === true) {
+				credPaint('#43a047', _('凭证已保存 · 当前有效'),
+					_('%s · 有效期至 %s（到期前自动续期）。文件 %s，刷新页面或重启都不会丢失；此输入框只显示本次粘贴的内容，导入成功后自动清空属正常现象。')
+						.format(who, exp > 0 ? fmtTime(exp) : _('未知'), CRED_PATH));
 			} else {
-				credNote.style.color = '';
-				var eff = (credValid === true)
-					? (exp > 0 ? _('当前有效，有效期至 %s（到期前自动续期）').format(fmtTime(exp))
-					            : _('当前有效'))
-					: _('当前有效性待确认');
-				credNote.textContent = _('凭证已保存到路由器（%s）：%s，%s。刷新页面或重启都不会丢失；此输入框只显示本次粘贴的内容，导入成功后自动清空属正常现象。')
-					.format(CRED_PATH, who, eff);
+				credPaint('#fb8c00', _('凭证已保存 · 有效性待确认'),
+					_('%s · 状态文件暂无有效期信息，稍后会自动刷新。文件 %s，刷新页面不会丢失。').format(who, CRED_PATH));
 			}
 			credArea.placeholder = _('已保存凭证；如需更换账号，粘贴新的导出 JSON 覆盖');
 		}
