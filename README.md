@@ -2,7 +2,7 @@
 
 迅雷快鸟宽带提速的 LuCI 插件：在路由器上常驻，自动维持提速状态，凭证到期前自动续期。
 
-![version](https://img.shields.io/badge/version-1.3.11-blue)
+![version](https://img.shields.io/badge/version-1.3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/OpenWrt-21.02%2B-orange)
 
@@ -222,6 +222,7 @@ node    tests/test_export_token_console.js  # 凭证导出脚本：真实结构 
 
 | 版本 | 要点 |
 |---|---|
+| **1.3.12** | 修复强制停止后点「立即提速」只提示「完成」但状态仍停在「已停止」：前端按钮此前调用 `run-once`，而 `run-once` 在 `force_down.flag` 存在时按设计跳过查询与下发并返回 0（守护进程用同一命令，不能解除标记），导致点按钮既没解除强制停止也没真正提速。现改为调用 `up`（`do_up` 会先清除 `force_down.flag`，再查询并按需下发 `v1/open`、写入新 `last_up`）；替用户点击后的真实下发与状态刷新链路补了断言 |
 | **1.3.11** | 新增「强制停止」按钮（`neokuainiao force-down`）：升级固件/重启后本机 `status.json` 清空、服务端仍报已提速，页面停在「状态待确认」且普通「停止提速」按设计隐藏，导致无法关闭。现在按钮在任意状态（`stale` / `running` / `up` / `stop_fail` / 状态文件缺失但有凭证）均可见，点击后无条件下发一次 `v1/close`，清零 `last_up` / `boost_ok` 且状态写入不再继承旧 `last_up`，同时落 `force_down.flag` 让守护进程在恢复前不查询、不下发、不写回「提速中」；失败时显示 `停止失败` 与原因。点「立即提速」或重启服务（保存设置）清除标记。顺带修正普通「停止提速」仍继承旧 `last_up` 导致被守护写回 running 的问题 |
 | **1.3.10** | 导入凭证后的状态可见性：v2 协议下输入框不回填令牌（不把 bearer token 留在页面 DOM），刷新后为空，此前无任何说明，容易被误认为「凭证没保存」而反复导入。现新增常驻彩色状态框（绿=有效 / 红=过期 / 橙=待确认 / 灰=未导入）：「凭证已保存 · 当前有效：账号 xxx，有效期至 12-05 22:29（到期前自动续期），文件 /etc/neokuainiao/cred.env。刷新页面或重启都不会丢失」，过期时同一位置转红提示「令牌已过期，需重新导出并导入」；导入成功后主动清空输入框并在通知里说明「清空≠丢失」 |
 | **1.3.9** | 修复「假提速」的状态谎报：断电/重启会清空 `/var/run` 下的 `status.json`，`last_up` 归零，而服务端仍可能报 `is_speedup=true`。此前会照样显示「提速中」并跳过下发，用户点「提速」也无反应、看不到「最近提速」。现要求「已提速」必须同时满足「服务端 is_speedup=true」与「本机 last_up>0」，缺少后者时显示「状态待确认」并提示重新下发；点「立即提速」会真正下发一次 `v1/open` 而不是被跳过；1.3.9-2 补齐 apk 包的 `post-upgrade` 钩子（apk-tools v3 升级时只认该钩子，不回退 `post-install`，此前升级后守护不会被重启） |

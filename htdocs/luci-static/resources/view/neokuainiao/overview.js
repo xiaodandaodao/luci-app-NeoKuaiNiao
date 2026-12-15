@@ -124,7 +124,10 @@ return view.extend({
 
 		var btnUp   = E('button', {
 			'class': 'btn cbi-button cbi-button-apply',
-			'click': ui.createHandlerFn(this, function () { return act('run-once', _('立即提速')); })
+			/* 必须走 up 而不是 run-once：run-once 在强制停止标记存在时按设计跳过
+			   查询与下发并返回 0，会导致点「立即提速」只弹「完成」却仍停在已停止；
+			   do_up 会先清除 force_down.flag 再真正下发 v1/open。 */
+			'click': ui.createHandlerFn(this, function () { return act('up', _('立即提速')); })
 		}, _('立即提速'));
 		var btnDown = E('button', {
 			'class': 'btn cbi-button cbi-button-reset',

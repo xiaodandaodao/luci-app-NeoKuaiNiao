@@ -18,6 +18,7 @@ let src = fs.readFileSync(SRC, 'utf8').replace(/^'require [^']*';\n/gm, '');
 src = '(function () {\n' + src + '\n})();';
 
 const stateHolder = { state: null, cred: '' };
+let execCalls = [];
 let els = [];
 
 function makeEl(tag, attrs, children) {
@@ -55,7 +56,7 @@ const sandbox = {
 				? (stateHolder.state ? JSON.stringify(stateHolder.state) : '')
 				: (stateHolder.cred || '')
 		),
-		exec: () => Promise.resolve({ code: 0, stdout: '', stderr: '' })
+		exec: (cmd, args) => { execCalls.push([String(cmd)].concat(args || []).map(String)); return Promise.resolve({ code: 0, stdout: '', stderr: '' }); }
 	},
 	uci: { get: () => undefined, load: () => Promise.resolve(), set: () => {}, save: () => Promise.resolve() },
 	ui: { createHandlerFn: (ctx, fn) => fn, addNotification: () => {} },
@@ -108,6 +109,7 @@ async function scenario(state, cred) {
 	stateHolder.state = state;
 	stateHolder.cred = cred === undefined ? CRED : cred;
 	els = [];
+	execCalls = [];
 	await mod.render([ null, stateHolder.cred ]);
 }
 
@@ -156,6 +158,13 @@ async function main() {
 	check('立即提速隐藏', !visible(button('立即提速')));
 	check('停止提速隐藏', !visible(button('停止提速')));
 	check('强制停止可见', visible(button('强制停止')));
+
+	console.log('[C2] 点「立即提速」实际下发 up（解除强制停止），而不是被跳过的 run-once');
+	await scenario(Object.assign({}, base, { state: 'disabled', last_up: 0, msg: '已强制停止' }));
+	var upBtn = button('立即提速');
+	await upBtn.attrs.click();
+	var upArgs = execCalls.filter(function (c) { return c[1] === 'up' || c[1] === 'run-once'; });
+	check('执行了 up', upArgs.length === 1 && upArgs[0][1] === 'up', JSON.stringify(execCalls));
 
 	console.log('[F] 既无状态文件也无凭证：强制停止隐藏');
 	await scenario(null, '');
