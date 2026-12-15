@@ -60,6 +60,9 @@ CRED_DIR="${KPN_CRED_DIR:-/etc/neokuainiao}"
 CRED="$CRED_DIR/cred.env"
 RUN_DIR="${KPN_RUN_DIR:-/var/run/neokuainiao}"
 ST_FILE="$RUN_DIR/status.json"
+# 强制停止标记：存在期间守护进程不检查、不自动下发，也不把状态写回 running；
+# 用户在页面点「立即提速」或重启服务（保存设置 / 启用服务）时清除。
+FORCE_DOWN_FILE="$RUN_DIR/force_down.flag"
 LOG_TAG=neokuainiao
 
 # 新协议常量
@@ -427,6 +430,11 @@ _api_post() {
 
 # ------------------------------- 状态文件 ------------------------------------
 _inherit_last_up() {
+  # 强制停止期间、或 do_down/do_force_down 显式清零时，不得把旧 last_up 继承回来：
+  # 否则「停止」写下的仍然是旧记录，服务端一旦仍报 is_speedup=true，
+  # _boost_confirmed 立即为真，下一轮又显示「提速中」，关不掉。
+  [ -f "$FORCE_DOWN_FILE" ] && return 0
+  [ "${KPN_RESET_LAST_UP:-0}" = "1" ] && return 0
   [ "${LAST_UP:-0}" = "0" ] && [ -f "$ST_FILE" ] || return 0
   local prev
   prev=$(sed -n 's/.*"last_up":\([0-9][0-9]*\).*/\1/p' "$ST_FILE" 2>/dev/null | head -1)
@@ -580,13 +588,19 @@ _cred_hint() {
 # is_speedup=true（云端会话挂在旧 IP 上）。此时若照样写 running，界面会显示
 # 「提速中」却没有任何实际下发，点「提速」也被跳过——2026-12-05 实测到的正是这种
 # 「假提速」。所以缺少本机记录时只写 stale，交给用户点「立即提速」重新下发。
-STALE_MSG="服务端报已提速，但本机没有提速记录（断电/重启后常见）。请点「立即提速」重新下发"
+STALE_MSG="服务端报已提速，但本机没有提速记录（断电/重启后常见）。要恢复提速请点「立即提速」；要彻底关闭请点「强制停止」"
+FORCE_STOP_MSG="已强制停止：守护不会自动提速，点「立即提速」可恢复"
 _boost_confirmed() {
   [ "$IS_SPEEDUP" = "true" ] && [ "${LAST_UP:-0}" -gt 0 ]
 }
 
 do_status() {
   _load_cred
+  if [ -f "$FORCE_DOWN_FILE" ]; then
+    LAST_UP=0; BOOST_OK=0
+    _state_write "disabled" "$FORCE_STOP_MSG"
+    return 0
+  fi
   [ -z "$KP_USERID" ] && { _warn "未导入凭证"; _state_write "no_cred" "未导入凭证"; return 1; }
   _ensure_token "$RENEW_BEFORE" || _warn "凭证续期失败：${MSG}（改用现有 token 查询）"
   _query_status || { _state_write "no_upgrade" "$(_cred_hint)"; return 1; }
@@ -604,7 +618,10 @@ do_status() {
   return 0
 }
 do_up() {
-  _load_cred; _inherit_state
+  _load_cred
+  # 用户显式点「立即提速」= 解除强制停止，恢复守护自动维护
+  rm -f "$FORCE_DOWN_FILE" 2>/dev/null
+  _inherit_state
   [ -z "$KP_USERID" ] && _die "未导入凭证"
   if ! _ensure_token "$RENEW_BEFORE" && [ -z "$KP_TOKEN" ]; then
     _warn "缺少可用 access_token（且无 refresh_token 可续期）"
@@ -630,6 +647,7 @@ do_up() {
 do_down() {
   _load_cred
   [ -z "$KP_USERID" ] && { _warn "未导入凭证"; return 1; }
+  LAST_UP=0; BOOST_OK=0; KPN_RESET_LAST_UP=1
   [ -z "$KP_TOKEN" ] && { _state_write "down" "已恢复带宽（无 token，未下发 close）"; return 0; }
   if _do_close; then
     _state_write "down" "已下发 v1/close 恢复带宽"
@@ -639,6 +657,32 @@ do_down() {
     return 1
   fi
   return 0
+}
+# 强制停止：不依赖界面当前状态（stale/running/up/up_fail 均可执行）。
+# 1) 落 force_down 标记，阻止守护进程继续报「提速中」或自动重新下发；
+# 2) 清零本机 last_up/boost_ok，不再把旧记录继承回状态文件；
+# 3) 无条件下发一次 v1/close；失败也保持本地停止状态并明确报错。
+do_force_down() {
+  _load_cred
+  [ -z "$KP_USERID" ] && { _warn "未导入凭证，无法强制停止"; return 1; }
+  mkdir -p "$RUN_DIR"
+  date +%s > "$FORCE_DOWN_FILE" 2>/dev/null
+  LAST_UP=0; BOOST_OK=0; KPN_RESET_LAST_UP=1
+  _ensure_token "$RENEW_BEFORE" || _warn "凭证续期失败：${MSG}（改用现有 token 尝试关闭）"
+  if [ -z "${KP_TOKEN:-}" ]; then
+    ERRNO="no_token"; MSG="缺少 access_token，无法下发 v1/close"
+    _state_write "stop_fail" "强制停止：${MSG}（本机提速标记已清除，守护不再自动提速）"
+    _warn "强制停止：${MSG}"
+    return 1
+  fi
+  if _do_close; then
+    _state_write "disabled" "已强制停止：已下发 v1/close 恢复带宽；守护不会自动提速，点「立即提速」可恢复"
+    _log "已强制停止：v1/close 下发成功，本机提速标记已清除"
+    return 0
+  fi
+  _state_write "stop_fail" "强制停止：v1/close 失败：${MSG}（本机提速标记已清除，守护不再自动提速）"
+  _warn "强制停止失败：v1/close 未成功：${MSG}"
+  return 1
 }
 do_renew() {
   # 1.3.2：优先 refresh_token；该客户端不发放 refresh_token，故主力是「自轮换」
@@ -661,7 +705,15 @@ do_renew() {
   return 1
 }
 do_run_once() {
-  _load_cred; _inherit_state
+  _load_cred
+  if [ -f "$FORCE_DOWN_FILE" ]; then
+    # 强制停止期间：不查询、不下发、不写 running；恢复只能由用户点「立即提速」
+    LAST_UP=0; BOOST_OK=0
+    _state_write "disabled" "$FORCE_STOP_MSG"
+    _log "处于强制停止状态，跳过本轮检查与提速"
+    return 0
+  fi
+  _inherit_state
   [ -z "$KP_USERID" ] && { _state_write "no_cred" "未导入凭证"; return 1; }
   if ! _query_status; then
     _state_write "no_upgrade" "$(_cred_hint)"
@@ -732,6 +784,7 @@ do_import_token() {
   [ -z "$KP_USERID" ] && _die "JSON/配置中未找到 user_id"
   KP_REFRESH_TOKEN="$rt"
   _save_cred_fields
+  rm -f "$FORCE_DOWN_FILE" 2>/dev/null
   _log "凭证已导入（user_id=${KP_USERID}, token 长度=${#KP_TOKEN}, 剩余 $(_token_ttl)s）"
   if [ -n "$rt" ]; then
     _log "refresh_token 已保存（长度=${#rt}）→ 续期走 refresh 通道"
@@ -767,13 +820,13 @@ do_rotate_cmd() {
 
 cmd="${1:-status}"
 case "$cmd" in
-  status|up|down|renew|run-once|daemon|state) "do_$(echo "$cmd" | tr '-' '_')" ;;
+  status|up|down|force-down|renew|run-once|daemon|state) "do_$(echo "$cmd" | tr '-' '_')" ;;
   refresh)       do_renew ;;   # 别名：与 renew 同一动作（静默续期）
   rotate)        _load_cred; do_rotate_cmd ;;   # 只做自轮换（排障用）
   import-token)  do_import_token "${2:-}" ;;
   token-set)     do_token_set "${2:-}" ;;
   *)
-    echo "用法: $0 {status|up|down|renew|refresh|rotate|run-once|daemon|state}"
+    echo "用法: $0 {status|up|down|force-down|renew|refresh|rotate|run-once|daemon|state}"
     echo "      $0 import-token '<浏览器导出的 JSON>'"
     echo "      $0 token-set '<access_token>'"
     exit 1 ;;

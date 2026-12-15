@@ -1074,12 +1074,13 @@ do_daemon() {
 cmd="${1:-status}"
 case "$cmd" in
   status|up|down|renew|run-once|daemon|state) "do_$(echo "$cmd" | tr '-' '_')" ;;
+  force-down) do_down ;;   # 旧协议没有独立状态机：无条件下发 recover 即可
   login-prepare)  do_login_prepare "${2:-}" ;;
   login-submit)   do_login_submit "${2:-}" ;;
   login-refresh)  do_login_refresh ;;
   login-cancel)   do_login_cancel ;;
   *)
-    echo "用法: $0 {status|up|down|renew|run-once|daemon|state}"
+    echo "用法: $0 {status|up|down|force-down|renew|run-once|daemon|state}"
     echo "      $0 login-prepare <账号>   # 密码从 /var/run/neokuainiao/login.pw 读（页面写入）"
     echo "      $0 login-submit <验证码>"
     echo "      $0 login-refresh | login-cancel"

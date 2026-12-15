@@ -2,7 +2,7 @@
 
 迅雷快鸟宽带提速的 LuCI 插件：在路由器上常驻，自动维持提速状态，凭证到期前自动续期。
 
-![version](https://img.shields.io/badge/version-1.3.10-blue)
+![version](https://img.shields.io/badge/version-1.3.11-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/OpenWrt-21.02%2B-orange)
 
@@ -63,6 +63,7 @@ ssh root@192.168.1.1 'opkg install /tmp/kpn.ipk'
 |---|---|
 | 首次使用 | 浏览器登录官方提速页 → 控制台运行 `docs/export-token-console.js` → 粘贴输出的一行 JSON |
 | 日常 | 无需干预；服务随开机自启，按「检查间隔」维护状态 |
+| 想彻底关闭提速 | 点页面「强制停止」：任何状态（含重启后的「状态待确认」）都会无条件下发 `v1/close`、清除本机提速记录并暂停守护自动提速；要恢复时点「立即提速」，或保存设置/重启服务 |
 | 换机 / 重刷 | 备份 `/etc/neokuainiao/cred.env`，恢复后即继续续期 |
 | 令牌已彻底过期 | 浏览器打开官方提速页登录，运行 `docs/export-token-console.js`，直接粘贴它输出的那一行 JSON（已自动进剪贴板） |
 
@@ -71,6 +72,7 @@ ssh root@192.168.1.1 'opkg install /tmp/kpn.ipk'
 ```bash
 neokuainiao status          # 查带宽与提速状态
 neokuainiao up | down       # 手动下发提速 / 恢复带宽
+neokuainiao force-down      # 强制停止：无条件下发 v1/close、清 last_up 并暂停守护自动提速（点 up 或重启服务恢复）
 neokuainiao run-once        # 一轮完整流程（新协议无心跳，只有查状态 + 按需 open）
 neokuainiao renew           # 续期（剩余不足 1 小时才会真正轮换）
 neokuainiao rotate          # 只做授权码自轮换（排障用）
@@ -210,7 +212,9 @@ python3 tests/test_token_rotate.py    # 授权码自轮换：PKCE / 退避 / ret
 python3 tests/test_refresh_token.py   # JWT 解析、续期阈值、rotation 落盘
 python3 tests/test_2204_retry.py      # 旧协议 2204 重试时序
 python3 tests/test_state_fields.py    # status.json 的 ts / token_ttl / token_exp 自洽
+python3 tests/test_force_down.py      # 强制停止：无条件 close / 清 last_up / 守护暂停 / 恢复
 node    tests/test_ui_line_map.js     # 线路代码（js / ctjs）转中文
+node    tests/test_force_button_ui.js # 强制停止按钮在各状态下的显隐与提示
 node    tests/test_export_token_console.js  # 凭证导出脚本：真实结构 / 双层 JSON / 脱敏串 / 多 token
 ```
 
@@ -218,6 +222,7 @@ node    tests/test_export_token_console.js  # 凭证导出脚本：真实结构 
 
 | 版本 | 要点 |
 |---|---|
+| **1.3.11** | 新增「强制停止」按钮（`neokuainiao force-down`）：升级固件/重启后本机 `status.json` 清空、服务端仍报已提速，页面停在「状态待确认」且普通「停止提速」按设计隐藏，导致无法关闭。现在按钮在任意状态（`stale` / `running` / `up` / `stop_fail` / 状态文件缺失但有凭证）均可见，点击后无条件下发一次 `v1/close`，清零 `last_up` / `boost_ok` 且状态写入不再继承旧 `last_up`，同时落 `force_down.flag` 让守护进程在恢复前不查询、不下发、不写回「提速中」；失败时显示 `停止失败` 与原因。点「立即提速」或重启服务（保存设置）清除标记。顺带修正普通「停止提速」仍继承旧 `last_up` 导致被守护写回 running 的问题 |
 | **1.3.10** | 导入凭证后的状态可见性：v2 协议下输入框不回填令牌（不把 bearer token 留在页面 DOM），刷新后为空，此前无任何说明，容易被误认为「凭证没保存」而反复导入。现新增常驻彩色状态框（绿=有效 / 红=过期 / 橙=待确认 / 灰=未导入）：「凭证已保存 · 当前有效：账号 xxx，有效期至 12-05 22:29（到期前自动续期），文件 /etc/neokuainiao/cred.env。刷新页面或重启都不会丢失」，过期时同一位置转红提示「令牌已过期，需重新导出并导入」；导入成功后主动清空输入框并在通知里说明「清空≠丢失」 |
 | **1.3.9** | 修复「假提速」的状态谎报：断电/重启会清空 `/var/run` 下的 `status.json`，`last_up` 归零，而服务端仍可能报 `is_speedup=true`。此前会照样显示「提速中」并跳过下发，用户点「提速」也无反应、看不到「最近提速」。现要求「已提速」必须同时满足「服务端 is_speedup=true」与「本机 last_up>0」，缺少后者时显示「状态待确认」并提示重新下发；点「立即提速」会真正下发一次 `v1/open` 而不是被跳过；1.3.9-2 补齐 apk 包的 `post-upgrade` 钩子（apk-tools v3 升级时只认该钩子，不回退 `post-install`，此前升级后守护不会被重启） |
 | **1.3.8** | 双格式产出：OpenWrt 25.x 起包管理器换成 apk-tools 3，`.ipk` 装不上，故新增 `.apk`（v3 ADB 容器）。apk 由 `apk mkpkg` 生成，`arch=noarch`，依赖 `ca-certificates` 在 apk 世界映射为 `ca-bundle`；配置文件走 `/lib/apk/packages/*.conffiles` 保护，升级不覆盖用户设置。CI 同一份源码同时产出 `.ipk` 与 `.apk`，装法见「安装」 |

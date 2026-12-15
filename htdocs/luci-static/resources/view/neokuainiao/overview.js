@@ -28,6 +28,7 @@ var STATE_TEXT = {
 	'no_cred':    [ '未登录',   'cbi-button-negative' ],
 	'no_upgrade': [ '不支持提速', 'cbi-button-negative' ],
 	'up_fail':    [ '提速失败', 'cbi-button-negative' ],
+	'stop_fail':  [ '停止失败', 'cbi-button-negative' ],
 	'stale':      [ '状态待确认', '' ],
 	'unknown':    [ '未知',     '' ]
 };
@@ -129,6 +130,13 @@ return view.extend({
 			'class': 'btn cbi-button cbi-button-reset',
 			'click': ui.createHandlerFn(this, function () { return act('down', _('停止提速')); })
 		}, _('停止提速'));
+		/* 强制停止：不依赖当前显示状态（stale / running / up / up_fail 都能点）。
+		   清除本机提速记录并通知守护停止自动提速，解决重启后界面卡在
+		   「已提速」、普通「停止提速」按钮被隐藏或停止后又被守护写回的状态。 */
+		var btnForce = E('button', {
+			'class': 'btn cbi-button cbi-button-negative',
+			'click': ui.createHandlerFn(this, function () { return act('force-down', _('强制停止')); })
+		}, _('强制停止'));
 
 		/* 最近一次读到的状态与读取时刻。倒计时按「绝对过期时刻 - 状态写入时刻」算，
 		   用本地流逝时间补偿，既不受路由器/浏览器时钟差影响，也不用等 daemon
@@ -165,6 +173,11 @@ return view.extend({
 			tokenBox.textContent = txt;
 		}
 
+		/* 只要本机存过凭证（状态文件缺失时也看 cred.env）就允许强制停止 */
+		function canForceStop() {
+			return !!(credStored() || (credText && /KP_|access_token/.test(credText)));
+		}
+
 		function paint(st) {
 			state = st; stateAt = Date.now();
 			paintCredNote();
@@ -185,6 +198,9 @@ return view.extend({
 				metaBox.textContent = _('暂无状态数据，服务可能未启动');
 				hintBox.style.display = 'none';
 				tokenBox.textContent = _('凭证 未登录');
+				btnUp.style.display = 'none';
+				btnDown.style.display = 'none';
+				btnForce.style.display = canForceStop() ? '' : 'none';
 				return;
 			}
 
@@ -211,17 +227,24 @@ return view.extend({
 				hintBox.textContent = _('尚未导入凭证：请展开下方「导入提速凭证」，粘贴浏览器导出的令牌。');
 				hintBox.style.display = '';
 			} else if (eff === 'stale') {
-				hintBox.textContent = st.msg || _('服务端报已提速，但本机没有提速记录（断电/重启后常见）。请点「立即提速」重新下发。');
+				hintBox.textContent = st.msg || _('服务端报已提速，但本机没有提速记录（断电/重启后常见）。要恢复提速请点「立即提速」；要彻底关闭请点「强制停止」。');
 				hintBox.style.display = '';
 			} else if (eff === 'up_fail' || eff === 'no_upgrade') {
 				hintBox.textContent = st.msg || _('提速未成功，请查看日志');
 				hintBox.style.display = '';
+			} else if (eff === 'stop_fail') {
+				hintBox.textContent = st.msg || _('强制停止未成功下发，请查看日志后重试。');
+				hintBox.style.display = '';
+			} else if (eff === 'disabled') {
+				hintBox.textContent = st.msg || '';
+				hintBox.style.display = st.msg ? '' : 'none';
 			} else {
 				hintBox.style.display = 'none';
 			}
 
 			btnUp.style.display = logged && eff !== 'running' && eff !== 'up' ? '' : 'none';
 			btnDown.style.display = logged && (eff === 'running' || eff === 'up') ? '' : 'none';
+			btnForce.style.display = (logged || canForceStop()) ? '' : 'none';
 		}
 
 		function refresh() {
@@ -245,7 +268,7 @@ return view.extend({
 			tokenBox,
 			metaBox,
 			hintBox,
-			E('div', { 'style': 'margin-top:.9em;display:flex;gap:.6em;flex-wrap:wrap' }, [ btnUp, btnDown ]),
+			E('div', { 'style': 'margin-top:.9em;display:flex;gap:.6em;flex-wrap:wrap' }, [ btnUp, btnDown, btnForce ]),
 			toast
 		]);
 
