@@ -25,6 +25,7 @@ jobs:
           python3 tests/test_last_up_gate.py
           python3 tests/test_force_down.py
           node tests/test_force_button_ui.js
+          node tests/test_export_token_console.js
       - name: Build IPK
         run: python3 tools/build_ipk.py
       # apk 必须在 apk-tools >= 3.0.6 下用 mkpkg 生成（v3 ADB 容器无法手拼），

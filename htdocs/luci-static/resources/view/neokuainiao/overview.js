@@ -428,13 +428,13 @@ return view.extend({
 			E('p', { 'class': 'cbi-section-descr' }, [
 				_('1. 浏览器打开 '),
 				E('code', {}, 'vip.xunlei.com/pages/2023/broadband-speed/m/'),
-				_(' 并保持登录；2. 按 F12 切到 Console；3. 粘贴 '),
+				_(' 并保持登录；2. 按 F12 切到 Console；3. 点开 '),
 				E('a', {
-					'href': '/luci-static/resources/view/neokuainiao/export-token-console.js',
+					'href': '/luci-static/resources/view/neokuainiao/export-token-console.html',
 					'target': '_blank',
 					'style': 'text-decoration:underline'
 				}, _('导出脚本')),
-				_(' 的全部内容后回车（点开后可全选复制）。控制台会打印一行 {"access_token":"..."} 并自动复制，直接粘贴到下方。导入一次即可长期有效（到期前自动轮换），只有令牌彻底过期才需要重来。')
+				_(' 点「复制脚本」（或全选复制），到 Console 粘贴后回车。控制台会打印一行 {"access_token":"..."} 并自动复制，直接粘贴到下方。导入一次即可长期有效（到期前自动轮换），只有令牌彻底过期才需要重来。')
 			]),
 			credArea,
 			credNote,

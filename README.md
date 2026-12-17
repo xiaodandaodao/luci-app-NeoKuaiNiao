@@ -2,7 +2,7 @@
 
 迅雷快鸟宽带提速的 LuCI 插件：在路由器上常驻，自动维持提速状态，凭证到期前自动续期。
 
-![version](https://img.shields.io/badge/version-1.3.12-blue)
+![version](https://img.shields.io/badge/version-1.3.13-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/OpenWrt-21.02%2B-orange)
 
@@ -85,7 +85,7 @@ neokuainiao import-token '<浏览器导出的 JSON>'
 插件不在路由器上处理账号密码。官方登录页本身是公开客户端，但它把风控放在前面：登录链路要过 `captcha`，静默盾能被程序拿到，可频次一高就会升级成图形验证码或短信，程序无法自解；同时还要带设备指纹。路由器上没有可用的浏览器引擎（无头 Chrome 在桌面环境都跑不稳），纯 HTTP 复刻等于长期跟着官方前端改版做逆向，且高频登录反而容易触发风控连累账号。因此 1.3.7 起移除该入口，唯一可靠的方式是在已登录的浏览器里导出一份 `access_token`：
 
 1. Chrome 打开 `https://vip.xunlei.com/pages/2023/broadband-speed/m/` 并保持登录
-2. F12 → Console，粘贴 `docs/export-token-console.js` 全文（或点 LuCI 页面「导入提速凭证」里的「导出脚本」链接打开后全选复制），回车
+2. F12 → Console，粘贴 `docs/export-token-console.js` 全文（或点 LuCI 页面「导入提速凭证」里的「导出脚本」链接打开阅读页，点「复制脚本」或全选复制——阅读页自带 UTF-8 声明，不会像裸 .js 那样出乱码），回车
 3. 控制台会打印一行 `{"access_token":"...","user_id":"..."}` 并**自动复制到剪贴板**，直接粘到 LuCI「凭证」框即可
 
 脚本只做三件事：从 `localStorage` / `sessionStorage` 里找出 `access_token`、校验它是真实 JWT（长度 > 50 且含 `.`）、拼成插件要的 JSON。找不到时才会打印脱敏排障信息，并明确标注「不要粘贴到插件」。
@@ -199,7 +199,7 @@ neokuainiao import-token '<浏览器导出的 JSON>'
 | `htdocs/.../view/neokuainiao/overview.js` | LuCI 页面 |
 | `tools/build_ipk.py` | 本地打 ipk，无需 SDK |
 | `tools/kpn-watch.py` | 守护日志只读巡检（掉速 / 2204 / 恢复耗时统计），**绝不下发请求** |
-| `docs/export-token-console.js` | 浏览器控制台导出凭证：输出单行 JSON 并自动复制，失败时才打脱敏排障。打包时同步安装到 `/www/luci-static/resources/view/neokuainiao/`，页面「导入提速凭证」里有直接打开入口 |
+| `docs/export-token-console.js` | 浏览器控制台导出凭证：输出单行 JSON 并自动复制，失败时才打脱敏排障。打包时同步安装到 `/www/luci-static/resources/view/neokuainiao/`，页面「导入提速凭证」里有直接打开入口（页面链接指向带 UTF-8 声明的 `export-token-console.html` 阅读页，内嵌同一份脚本并带「复制脚本」按钮，避免裸 .js 被浏览器按 GBK 解码出现中文乱码；改完 .js 后需运行 `python3 tools/build_export_viewer.py` 重新生成） |
 | `docs/20261129-服务端协议变更调查.md` | 新协议与续期链路的实测记录 |
 
 ## 开发与测试
@@ -222,6 +222,7 @@ node    tests/test_export_token_console.js  # 凭证导出脚本：真实结构 
 
 | 版本 | 要点 |
 |---|---|
+| **1.3.13** | 修复「导出脚本」点开后中文乱码：裸 `.js` 经 uhttpd 返回的是 `Content-Type: text/javascript`（无 charset），文件为无 BOM 的 UTF-8，浏览器按 GBK/系统默认编码解码导致注释与中文提示全是乱码。现新增 `export-token-console.html` 阅读页（`<meta charset="utf-8">`，由 `tools/build_export_viewer.py` 从同一份 `docs/export-token-console.js` 生成，内嵌脚本并提供「复制脚本」按钮），页面链接改指向该阅读页；原 `.js` 仍随包分发，控制台用法不变 |
 | **1.3.12** | 修复强制停止后点「立即提速」只提示「完成」但状态仍停在「已停止」：前端按钮此前调用 `run-once`，而 `run-once` 在 `force_down.flag` 存在时按设计跳过查询与下发并返回 0（守护进程用同一命令，不能解除标记），导致点按钮既没解除强制停止也没真正提速。现改为调用 `up`（`do_up` 会先清除 `force_down.flag`，再查询并按需下发 `v1/open`、写入新 `last_up`）；替用户点击后的真实下发与状态刷新链路补了断言 |
 | **1.3.11** | 新增「强制停止」按钮（`neokuainiao force-down`）：升级固件/重启后本机 `status.json` 清空、服务端仍报已提速，页面停在「状态待确认」且普通「停止提速」按设计隐藏，导致无法关闭。现在按钮在任意状态（`stale` / `running` / `up` / `stop_fail` / 状态文件缺失但有凭证）均可见，点击后无条件下发一次 `v1/close`，清零 `last_up` / `boost_ok` 且状态写入不再继承旧 `last_up`，同时落 `force_down.flag` 让守护进程在恢复前不查询、不下发、不写回「提速中」；失败时显示 `停止失败` 与原因。点「立即提速」或重启服务（保存设置）清除标记。顺带修正普通「停止提速」仍继承旧 `last_up` 导致被守护写回 running 的问题 |
 | **1.3.10** | 导入凭证后的状态可见性：v2 协议下输入框不回填令牌（不把 bearer token 留在页面 DOM），刷新后为空，此前无任何说明，容易被误认为「凭证没保存」而反复导入。现新增常驻彩色状态框（绿=有效 / 红=过期 / 橙=待确认 / 灰=未导入）：「凭证已保存 · 当前有效：账号 xxx，有效期至 12-05 22:29（到期前自动续期），文件 /etc/neokuainiao/cred.env。刷新页面或重启都不会丢失」，过期时同一位置转红提示「令牌已过期，需重新导出并导入」；导入成功后主动清空输入框并在通知里说明「清空≠丢失」 |
