@@ -28,8 +28,10 @@ import tarfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PKG_DIR = os.path.dirname(HERE)
+REPO_DIR = os.path.dirname(HERE)
 PKG_NAME = "luci-app-neokuainiao"
+# 仓库是 feed 布局（包在 luci-app-neokuainiao/ 子目录），docs/ 仍在仓库根。
+PKG_DIR = os.path.join(REPO_DIR, PKG_NAME)
 DEFAULT_SRC = PKG_DIR
 
 EXEC_PATTERNS = [
@@ -120,7 +122,7 @@ def stage_tree(src, stage):
 
     # 浏览器凭证导出脚本随包分发：docs/ 是唯一源，安装到 LuCI 静态目录，
     # 页面直接给下载入口——只装 ipk 的用户不必去仓库找文件。
-    exp_src = os.path.join(src, "docs", "export-token-console.js")
+    exp_src = os.path.join(REPO_DIR, "docs", "export-token-console.js")
     if os.path.isfile(exp_src):
         exp_rel = "www/luci-static/resources/view/neokuainiao/export-token-console.js"
         dst = os.path.join(stage, exp_rel)
@@ -296,7 +298,7 @@ def ipk_verify(path, expect_names):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=DEFAULT_SRC)
-    ap.add_argument("--out", default=os.path.join(PKG_DIR, "dist"))
+    ap.add_argument("--out", default=os.path.join(REPO_DIR, "dist"))
     args = ap.parse_args()
 
     mk = open(os.path.join(args.src, "Makefile"), encoding="utf-8").read()

@@ -23,7 +23,7 @@ import subprocess
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SRC = ROOT / "root" / "usr" / "libexec" / "neokuainiao" / "kpn2.sh"
+SRC = ROOT / "luci-app-neokuainiao" / "root" / "usr" / "libexec" / "neokuainiao" / "kpn2.sh"
 MARKER = "# ------------------------------- 入口"
 
 PASS = 0

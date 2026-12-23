@@ -11,7 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const SRC = path.join(__dirname, '..', 'htdocs', 'luci-static', 'resources', 'view',
+const SRC = path.join(__dirname, '..', 'luci-app-neokuainiao', 'htdocs', 'luci-static', 'resources', 'view',
 	'neokuainiao', 'overview.js');
 
 let src = fs.readFileSync(SRC, 'utf8').replace(/^'require [^']*';\n/gm, '');

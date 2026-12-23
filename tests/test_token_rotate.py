@@ -31,7 +31,7 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 # KPN2_SRC 可指向任意历史/候选脚本，便于「旧版本应当失败」的对照回归
 SRC = pathlib.Path(os.environ.get("KPN2_SRC")
-                   or ROOT / "root" / "usr" / "libexec" / "neokuainiao" / "kpn2.sh")
+                   or ROOT / "luci-app-neokuainiao" / "root" / "usr" / "libexec" / "neokuainiao" / "kpn2.sh")
 
 PASS = 0
 FAIL = []

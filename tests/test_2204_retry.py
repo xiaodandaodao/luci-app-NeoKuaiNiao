@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SRC = ROOT / "root" / "usr" / "libexec" / "neokuainiao" / "kpn.sh"
+SRC = ROOT / "luci-app-neokuainiao" / "root" / "usr" / "libexec" / "neokuainiao" / "kpn.sh"
 MARKER = "# ------------------------------- 入口"
 
 COMMON = r"""

@@ -25,7 +25,7 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SRC = ROOT / "root" / "usr" / "libexec" / "neokuainiao" / "kpn2.sh"
+SRC = ROOT / "luci-app-neokuainiao" / "root" / "usr" / "libexec" / "neokuainiao" / "kpn2.sh"
 
 PASS = 0
 FAIL = []

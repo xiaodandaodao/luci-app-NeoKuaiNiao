@@ -112,7 +112,7 @@ def write_meta(stage, entries):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=B.DEFAULT_SRC)
-    ap.add_argument("--out", default=os.path.join(B.PKG_DIR, "dist"))
+    ap.add_argument("--out", default=os.path.join(B.REPO_DIR, "dist"))
     ap.add_argument("--stage-only", action="store_true",
                     help="只铺树并打印 mkpkg 命令，不调用 apk（设备无 python3 时用）")
     args = ap.parse_args()

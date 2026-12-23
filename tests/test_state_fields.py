@@ -21,7 +21,7 @@ import tempfile
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SRC = ROOT / "root" / "usr" / "libexec" / "neokuainiao" / "kpn2.sh"
+SRC = ROOT / "luci-app-neokuainiao" / "root" / "usr" / "libexec" / "neokuainiao" / "kpn2.sh"
 sys_path = ROOT / "tests"
 import sys
 sys.path.insert(0, str(sys_path))

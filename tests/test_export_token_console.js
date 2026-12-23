@@ -140,7 +140,7 @@ console.log('[5] 过期 + 未过期共存');
 /* 场景 6：HTML 阅读页（解决裸 .js 无 charset 被浏览器按 GBK 解码导致中文乱码） */
 console.log('[6] export-token-console.html 阅读页');
 {
-	const htmlPath = path.join(__dirname, '..', 'htdocs', 'luci-static', 'resources',
+	const htmlPath = path.join(__dirname, '..', 'luci-app-neokuainiao', 'htdocs', 'luci-static', 'resources',
 		'view', 'neokuainiao', 'export-token-console.html');
 	check('阅读页存在', fs.existsSync(htmlPath));
 	let html = '';
@@ -150,7 +150,7 @@ console.log('[6] export-token-console.html 阅读页');
 	check('内嵌脚本与 docs 源逐字一致', html.indexOf(escaped) >= 0);
 	check('提供一键复制按钮', /id="copy"/.test(html) && /execCommand\('copy'\)/.test(html));
 	check('页面链接已指向 html 阅读页', fs.readFileSync(
-		path.join(__dirname, '..', 'htdocs', 'luci-static', 'resources', 'view',
+		path.join(__dirname, '..', 'luci-app-neokuainiao', 'htdocs', 'luci-static', 'resources', 'view',
 			'neokuainiao', 'overview.js'), 'utf8').indexOf('export-token-console.html') >= 0);
 }
 

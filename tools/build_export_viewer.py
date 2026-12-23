@@ -17,10 +17,10 @@ import html
 import os
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PKG_DIR = os.path.dirname(HERE)
-SRC = os.path.join(PKG_DIR, "docs", "export-token-console.js")
-DST = os.path.join(PKG_DIR, "htdocs", "luci-static", "resources", "view",
-                   "neokuainiao", "export-token-console.html")
+REPO_DIR = os.path.dirname(HERE)
+SRC = os.path.join(REPO_DIR, "docs", "export-token-console.js")
+DST = os.path.join(REPO_DIR, "luci-app-neokuainiao", "htdocs", "luci-static",
+                   "resources", "view", "neokuainiao", "export-token-console.html")
 
 TEMPLATE = """<!DOCTYPE html>
 <html lang="zh-CN">
@@ -106,7 +106,7 @@ def main():
     os.makedirs(os.path.dirname(DST), exist_ok=True)
     with open(DST, "w", encoding="utf-8", newline="\n") as f:
         f.write(out)
-    print("generated %s (%d bytes)" % (os.path.relpath(DST, PKG_DIR), len(out.encode("utf-8"))))
+    print("generated %s (%d bytes)" % (os.path.relpath(DST, REPO_DIR), len(out.encode("utf-8"))))
 
 
 if __name__ == "__main__":
