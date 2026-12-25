@@ -1,0 +1,55 @@
+name: 自动化状态
+
+# 由 Actions 自身（github-actions[bot]）维护 .github/automation-status.md，
+# 记录本仓库自动化的最近运行情况：每月 1 日刷新一次，也可以手动触发。
+#
+# 用 GITHUB_TOKEN 推送的提交不会再触发其它工作流（GitHub 防循环规则），
+# 所以这里的提交不会带起构建。
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 1 * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: automation-status
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: 刷新状态文件
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: 写入状态
+        env:
+          TZ: Asia/Shanghai
+        run: |
+          set -euo pipefail
+          mkdir -p .github
+          FILE=.github/automation-status.md
+          {
+            echo "# 自动化状态"
+            echo
+            echo "<!-- 本文件由 .github/workflows/automation-status.yml 自动生成，请勿手动修改 -->"
+            echo
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            echo "| 最近运行 | $(date -u '+%Y-%m-%d %H:%M UTC') |"
+            echo "| 触发方式 | ${{ github.event_name }} |"
+            echo "| 运行记录 | ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }} |"
+            echo "| 基线提交 | ${{ github.sha }} |"
+          } > "$FILE"
+
+          git add "$FILE"
+          if git diff --cached --quiet; then
+            echo "::notice::状态无变化，跳过提交"
+            exit 0
+          fi
+          git commit -m "chore: 更新自动化状态（$(date -u '+%Y-%m-%d')）"
+          git push
