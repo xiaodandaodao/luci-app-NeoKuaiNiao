@@ -506,7 +506,12 @@ _query_status() {
     break
   done
   if [ "$ret" != "0" ]; then
-    ERRNO="${ret}"; MSG="check_status 失败：$(_jget msg "$r")"
+    if [ -z "$ret" ]; then
+      # curl 没拿到响应（断网 / DNS / 超时）：与「服务端明确报错」区分开
+      ERRNO="net"; MSG="状态查询无响应（网络不通或接口超时），稍后自动重试"
+    else
+      ERRNO="${ret}"; MSG="check_status 失败（ret=${ret}）：$(_jget msg "$r")"
+    fi
     _warn "$MSG"
     return 1
   fi
@@ -546,7 +551,7 @@ _do_open() {
   case "$ret" in
     16) MSG="access_token 已失效，请重新从官方页面导出凭证（import-token）" ;;
     11) MSG="运营商试用时段限制（2:00-14:00），正式会员请检查 token 是否为登录态" ;;
-    720) MSG="账号已在其它宽带网络提速（额度被云端会话占用）：请按 README「errno=720」处理——官网暂停加速并退出登录 → 等 1-2 小时 → 官网开启并测速确认 ≥450Mbps → 再导出 token 导入" ;;
+    720) MSG="账号已在其它宽带网络提速（额度被云端会话占用）：请按 README「errno=720」处理——官网暂停加速并退出登录 → 等 1-2 小时 → 官网开启并测速确认接近提速后的理论值 → 再导出 token 导入" ;;
     *)  MSG="$(_jget msg "$r")" ;;
   esac
   return 1
@@ -568,8 +573,8 @@ _do_bind() {
 }
 
 # ------------------------------- 命令 ----------------------------------------
-# 登录态彻底过期时，errno=16 对用户毫无信息量；页面 no_upgrade 分支直接展示
-# 状态文件的 msg，这里把它换成可操作的提示（否则只剩「登录失败」四个字）。
+# 登录态彻底过期时，errno=16 对用户毫无信息量；页面 auth_expired / query_fail
+# 分支直接展示状态文件的 msg，这里把它换成可操作的提示（否则只剩「登录失败」四个字）。
 _cred_hint() {
   local ttl_now
   ttl_now=$(_token_ttl)
@@ -580,6 +585,16 @@ _cred_hint() {
        else
          printf '%s' "${MSG}"
        fi ;;
+  esac
+}
+
+# 查询失败写哪个状态：登录态失效与「网络 / 接口异常」必须分开。
+# 以前一律写 no_upgrade，页面显示「不支持提速」，与真实原因不符——令牌过期、
+# 断网都会让用户误以为线路不支持提速。旧协议 kpn.sh 仍用 no_upgrade。
+_query_fail_state() {
+  case "${ERRNO:-}" in
+    16|token_expired|no_token) printf 'auth_expired' ;;
+    *) printf 'query_fail' ;;
   esac
 }
 
@@ -603,7 +618,7 @@ do_status() {
   fi
   [ -z "$KP_USERID" ] && { _warn "未导入凭证"; _state_write "no_cred" "未导入凭证"; return 1; }
   _ensure_token "$RENEW_BEFORE" || _warn "凭证续期失败：${MSG}（改用现有 token 查询）"
-  _query_status || { _state_write "no_upgrade" "$(_cred_hint)"; return 1; }
+  _query_status || { _state_write "$(_query_fail_state)" "$(_cred_hint)"; return 1; }
   if _boost_confirmed; then
     _state_write "running" ""
     _log "提速中：下行 $((CUR_DOWN/1024))M → 上限 $((MAX_DOWN/1024))M"
@@ -716,7 +731,7 @@ do_run_once() {
   _inherit_state
   [ -z "$KP_USERID" ] && { _state_write "no_cred" "未导入凭证"; return 1; }
   if ! _query_status; then
-    _state_write "no_upgrade" "$(_cred_hint)"
+    _state_write "$(_query_fail_state)" "$(_cred_hint)"
     _log "状态查询失败：${MSG}"
     return 1
   fi

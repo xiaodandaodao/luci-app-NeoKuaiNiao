@@ -6,10 +6,13 @@
  *   - 失败：才打印诊断（脱敏），且明确标注「不要粘贴到插件」
  *
  * 用法：
- *   1. Chrome 打开 https://vip.xunlei.com/pages/2023/broadband-speed/m/ 并保持登录
- *   2. F12 → Console，粘贴本文件全部内容，回车
- *   3. 已自动进剪贴板，直接粘到 LuCI「凭证」框（粘贴内容必须以 { 开头）
- *      若提示剪贴板不可用，手动选中控制台最后那行以 {"access_token": 开头的 JSON
+ *   1. Chrome / Edge 打开 https://vip.xunlei.com/pages/2023/broadband-speed/m/ 并登录，保持该标签页打开
+ *   2. 在 LuCI 插件页点「导出脚本」→ 本页「复制脚本」
+ *   3. 切回迅雷快鸟标签页，F12（macOS：Cmd+Option+I）→ Console；首次粘贴先原样输入
+ *      allow pasting 回车，再粘贴本脚本全部内容并回车
+ *      脚本只读取该页面的登录态，在插件页或导出脚本页运行会报「未找到 access_token」
+ *   4. 已自动进剪贴板，直接粘到 LuCI「导入提速凭证」下方的输入框（粘贴内容必须以 { 开头）
+ *      若提示剪贴板不可用，手动选中控制台里那行以 {"access_token": 开头的 JSON
  *
  * 说明：
  *   - 公开客户端不发 refresh_token，插件侧 import-token 允许为空，走自轮换续期

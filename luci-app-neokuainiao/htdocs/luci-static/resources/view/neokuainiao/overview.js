@@ -27,6 +27,8 @@ var STATE_TEXT = {
 	'disabled':   [ '已停止',   '' ],
 	'no_cred':    [ '未登录',   'cbi-button-negative' ],
 	'no_upgrade': [ '不支持提速', 'cbi-button-negative' ],
+	'auth_expired': [ '登录已过期', 'cbi-button-negative' ],
+	'query_fail':  [ '状态查询失败', 'cbi-button-negative' ],
 	'up_fail':    [ '提速失败', 'cbi-button-negative' ],
 	'stop_fail':  [ '停止失败', 'cbi-button-negative' ],
 	'stale':      [ '状态待确认', '' ],
@@ -232,7 +234,7 @@ return view.extend({
 			} else if (eff === 'stale') {
 				hintBox.textContent = st.msg || _('服务端报已提速，但本机没有提速记录（断电/重启后常见）。要恢复提速请点「立即提速」；要彻底关闭请点「强制停止」。');
 				hintBox.style.display = '';
-			} else if (eff === 'up_fail' || eff === 'no_upgrade') {
+			} else if (eff === 'up_fail' || eff === 'no_upgrade' || eff === 'auth_expired' || eff === 'query_fail') {
 				hintBox.textContent = st.msg || _('提速未成功，请查看日志');
 				hintBox.style.display = '';
 			} else if (eff === 'stop_fail') {
@@ -401,9 +403,12 @@ return view.extend({
 					}
 					ui.addNotification(null, E('div', {}, kids), r.ok ? 'info' : 'warning');
 					if (!r.ok) return;
+					/* 必须 apply（保存并提交），不能只 save：save 只把 enabled=1 写进
+					   /tmp/.uci 暂存区，守护当下读得到，但路由器重启后暂存丢失，
+					   服务会悄悄回到未启用、从此不再自动维护。 */
 					uci.set('neokuainiao', 'main', 'enabled', '1');
 					return Promise.resolve()
-						.then(function () { return uci.save('neokuainiao'); })
+						.then(function () { return uci.apply('neokuainiao'); })
 						.catch(function () {})
 						.then(function () { return fs.exec(INITD, [ 'restart' ]).catch(function () {}); })
 						.then(function () { return refresh(); });
@@ -426,15 +431,24 @@ return view.extend({
 		var advPanel = E('details', { 'class': 'cbi-section', 'open': 'open' }, [
 			E('summary', { 'style': 'cursor:pointer;font-weight:600' }, _('导入提速凭证')),
 			E('p', { 'class': 'cbi-section-descr' }, [
-				_('1. 浏览器打开 '),
+				_('1. 用 Chrome / Edge 打开 '),
 				E('code', {}, 'vip.xunlei.com/pages/2023/broadband-speed/m/'),
-				_(' 并保持登录；2. 按 F12 切到 Console；3. 点开 '),
+				_(' 并登录，保持这个标签页开着。')
+			]),
+			E('p', { 'class': 'cbi-section-descr' }, [
+				_('2. 点开 '),
 				E('a', {
 					'href': '/luci-static/resources/view/neokuainiao/export-token-console.html',
 					'target': '_blank',
 					'style': 'text-decoration:underline'
 				}, _('导出脚本')),
-				_(' 点「复制脚本」（或全选复制），到 Console 粘贴后回车。控制台会打印一行 {"access_token":"..."} 并自动复制，直接粘贴到下方。导入一次即可长期有效（到期前自动轮换），只有令牌彻底过期才需要重来。')
+				_('（新标签页）→「复制脚本」。')
+			]),
+			E('p', { 'class': 'cbi-section-descr' }, [
+				_('3. 切回第 1 步的迅雷快鸟标签页，按 F12 切到 Console；首次粘贴先原样输入 allow pasting 回车，再粘贴脚本并回车。脚本只读取这个页面的登录态，在本页或导出脚本页运行会报「未找到 access_token」。')
+			]),
+			E('p', { 'class': 'cbi-section-descr' }, [
+				_('4. 控制台会打印一行 {"access_token":"..."} 并自动复制到剪贴板，粘贴到下方输入框后点「保存」。导入一次即可长期有效（到期前自动轮换），只有令牌彻底过期才需要重来。')
 			]),
 			credArea,
 			credNote,

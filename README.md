@@ -11,17 +11,22 @@
 
 ## 安装
 
-OpenWrt 25.x / ImmortalWrt 25.x（apk）：
+先从 [Releases](https://github.com/xiaodandaodao/luci-app-NeoKuaiNiao/releases/latest) 下载对应格式的包（版本号以页面为准，下面是当前版本的文件名）：
+
+| 系统 | 下载文件 |
+|---|---|
+| OpenWrt 25.x / ImmortalWrt 25.x（apk） | `luci-app-neokuainiao-1.3.13-r1.apk` |
+| OpenWrt 24.10 及更早（opkg） | `luci-app-neokuainiao_1.3.13-1_all.ipk` |
+
+在包所在目录执行（`192.168.1.1` 换成你的路由器地址）：
 
 ```bash
-cat dist/luci-app-neokuainiao-1.3.13-r1.apk | ssh root@192.168.1.1 'cat > /tmp/kpn.apk'
+# apk
+cat luci-app-neokuainiao-1.3.13-r1.apk | ssh root@192.168.1.1 'cat > /tmp/kpn.apk'
 ssh root@192.168.1.1 'apk add --allow-untrusted /tmp/kpn.apk'
-```
 
-OpenWrt 24.10 及更早（opkg）：
-
-```bash
-cat dist/luci-app-neokuainiao_1.3.13-1_all.ipk | ssh root@192.168.1.1 'cat > /tmp/kpn.ipk'
+# opkg
+cat luci-app-neokuainiao_1.3.13-1_all.ipk | ssh root@192.168.1.1 'cat > /tmp/kpn.ipk'
 ssh root@192.168.1.1 'opkg install /tmp/kpn.ipk'
 ```
 

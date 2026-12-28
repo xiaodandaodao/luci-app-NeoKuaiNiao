@@ -24,6 +24,7 @@ jobs:
           python3 tests/test_2204_retry.py
           python3 tests/test_last_up_gate.py
           python3 tests/test_force_down.py
+          python3 tests/test_query_fail_state.py
           node tests/test_force_button_ui.js
           node tests/test_export_token_console.js
       - name: Build IPK

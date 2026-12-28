@@ -7,6 +7,10 @@ STOP=10
 USE_PROCD=1
 
 KPN_BIN=/usr/libexec/neokuainiao/kpn2.sh
+RUN_DIR=/var/run/neokuainiao
+# restart 期间存在的标记：stop_service 见到它就不下发 v1/close（见 restart()）
+RESTART_FLAG="$RUN_DIR/restart.flag"
+
 _neokuainiao_bin() {
 	local proto
 	proto=$(uci -q get neokuainiao.main.proto 2>/dev/null)
@@ -16,7 +20,7 @@ _neokuainiao_bin() {
 
 start_service() {
 	# 启动/重启服务即视为恢复自动维护：解除「强制停止」标记
-	rm -f /var/run/neokuainiao/force_down.flag 2>/dev/null
+	rm -f "$RUN_DIR/force_down.flag" 2>/dev/null
 	procd_open_instance
 	procd_set_param command "$(_neokuainiao_bin)" daemon
 	procd_set_param respawn 3600 5 0
@@ -28,7 +32,24 @@ start_service() {
 stop_service() {
 	# 停止时恢复带宽：新协议下发 v1/close，旧协议下发 recover。
 	# 两者都只关「本账号绑定的宽带」——这是官方语义。
+	# restart 不算「停止」：保存设置、导入凭证都会重启服务，这里若照常 close，
+	# 每次保存都先把提速关掉再由守护重新下发。跳过即可（见 restart()）。
+	[ -f "$RESTART_FLAG" ] && return 0
 	"$(_neokuainiao_bin)" down >/dev/null 2>&1
+}
+
+# rc.common 默认 restart = stop; start，而 stop 会走 stop_service 下发 v1/close：
+# 提速被短暂关掉，紧跟着的 open 还可能撞上服务端约 120 秒的点击窗口（711）。
+# 所以 restart 期间用标记跳过 down，只有显式 stop / 卸载 / 关机才恢复带宽。
+# rc.common 在 source 本脚本之后只重定义 start/stop/reload，不会覆盖这里的 restart。
+restart() {
+	mkdir -p "$RUN_DIR" 2>/dev/null
+	: > "$RESTART_FLAG" 2>/dev/null
+	trap '' TERM
+	stop "$@"
+	trap - TERM
+	rm -f "$RESTART_FLAG" 2>/dev/null
+	start "$@"
 }
 
 reload_service() {
