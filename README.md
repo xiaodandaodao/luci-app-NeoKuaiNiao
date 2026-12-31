@@ -2,7 +2,7 @@
 
 迅雷快鸟宽带提速 LuCI 插件：在路由器上常驻，导入一次凭证即可长期自动维持提速。
 
-![version](https://img.shields.io/badge/version-1.3.13-blue)
+![version](https://img.shields.io/badge/version-1.3.14-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/OpenWrt-21.02%2B-orange)
 
@@ -15,18 +15,18 @@
 
 | 系统 | 下载文件 |
 |---|---|
-| OpenWrt 25.x / ImmortalWrt 25.x（apk） | `luci-app-neokuainiao-1.3.13-r1.apk` |
-| OpenWrt 24.10 及更早（opkg） | `luci-app-neokuainiao_1.3.13-1_all.ipk` |
+| OpenWrt 25.x / ImmortalWrt 25.x（apk） | `luci-app-neokuainiao-1.3.14-r1.apk` |
+| OpenWrt 24.10 及更早（opkg） | `luci-app-neokuainiao_1.3.14-1_all.ipk` |
 
 在包所在目录执行（`192.168.1.1` 换成你的路由器地址）：
 
 ```bash
 # apk
-cat luci-app-neokuainiao-1.3.13-r1.apk | ssh root@192.168.1.1 'cat > /tmp/kpn.apk'
+cat luci-app-neokuainiao-1.3.14-r1.apk | ssh root@192.168.1.1 'cat > /tmp/kpn.apk'
 ssh root@192.168.1.1 'apk add --allow-untrusted /tmp/kpn.apk'
 
 # opkg
-cat luci-app-neokuainiao_1.3.13-1_all.ipk | ssh root@192.168.1.1 'cat > /tmp/kpn.ipk'
+cat luci-app-neokuainiao_1.3.14-1_all.ipk | ssh root@192.168.1.1 'cat > /tmp/kpn.ipk'
 ssh root@192.168.1.1 'opkg install /tmp/kpn.ipk'
 ```
 
