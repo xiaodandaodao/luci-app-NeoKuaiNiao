@@ -4,7 +4,7 @@
 
 | 项目 | 值 |
 | --- | --- |
-| 最近运行 | 2026-12-25 11:55 UTC |
-| 触发方式 | workflow_dispatch |
-| 运行记录 | https://github.com/xiaodandaodao/luci-app-NeoKuaiNiao/actions/runs/51781142744 |
-| 基线提交 | bc2ba2c4ddda257dc7cf55f8f6af71f935ade55d |
+| 最近运行 | 2027-01-01 11:12 UTC |
+| 触发方式 | schedule |
+| 运行记录 | https://github.com/xiaodandaodao/luci-app-NeoKuaiNiao/actions/runs/53130295221 |
+| 基线提交 | cf3a75ab009737d4744e1f077f6ebeebd6a2f4f0 |
